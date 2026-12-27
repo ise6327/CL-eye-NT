@@ -4660,8 +4660,9 @@ document.addEventListener("visibilitychange", () => {
     touch();
   }
 });
+var FILE_TYPES = ".xlsx,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain,application/octet-stream";
 function fileButton(label, onfile, className = "primary") {
-  const input = h("input", { type: "file", hidden: true, onchange: async () => {
+  const input = h("input", { type: "file", accept: FILE_TYPES, hidden: true, onchange: async () => {
     picking = false;
     const f = input.files[0];
     input.value = "";
