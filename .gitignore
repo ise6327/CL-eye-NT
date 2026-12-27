@@ -1,0 +1,7 @@
+node_modules/
+# Never commit client data
+*.xlsx
+*.xls
+*.csv
+*vault*.txt
+preview/

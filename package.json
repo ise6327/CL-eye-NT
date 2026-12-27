@@ -1,0 +1,13 @@
+{
+  "name": "client-birthdays",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs", "test": "node --test" },
+  "dependencies": {
+    "@fontsource-variable/red-hat-display": "^5.2.0",
+    "@fontsource-variable/red-hat-text": "^5.2.0",
+    "hash-wasm": "4.13.0",
+    "read-excel-file": "9.3.32"
+  },
+  "devDependencies": { "esbuild": "*", "exceljs": "*", "playwright": "*" }
+}
