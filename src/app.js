@@ -1,4 +1,5 @@
-import { parseId, formatId, nextBirthday, birthdayIn, ageOn } from './mykad.js';
+import { parseId, formatId, birthdayIn } from './mykad.js';
+import { buildClients, valuesOf } from './clients.js';
 import { readSheets, analyse, FileProblem } from './sheet.js';
 import * as vault from './vault.js';
 import { sampleData } from './sample.js';
@@ -7,6 +8,7 @@ const DEMO = __DEMO__; // true only in the sample-data preview build
 const MONTHS = 'January February March April May June July August September October November December'.split(' ');
 const app = document.getElementById('app');
 const S = { data: null, lock: null, sample: false, view: 'dashboard', month: new Date().getMonth(), filter: 'all', q: '', sort: 'name', by: 'Gender', limit: 100 };
+S.autoLock = null; // minutes, 0 for never; kept per device, not in the shared copy
 let clients = [], today = new Date();
 
 // ---------- small helpers ----------
@@ -47,23 +49,27 @@ function toast(text) {
 
 // ---------- locking ----------
 let idle, hiddenAt = 0, picking = false;
-function lockNow() {
+async function lockNow() {
   if (!S.data || S.sample) return;
   S.data = S.lock = null; clients = [];
   app.replaceChildren();
   document.querySelectorAll('dialog').forEach((d) => d.remove());
+  try { await vault.storeDevice({ autoLock: S.autoLock, lock: null }); } catch { /* storage is gone, so nothing is kept */ }
   location.reload(); // clears decrypted data from memory
 }
-function touch() { clearTimeout(idle); if (S.data && !S.sample) idle = setTimeout(lockNow, S.data.autoLock * 60e3); }
+const locks = () => S.data && !S.sample && S.autoLock !== 0;
+function touch() { clearTimeout(idle); if (locks()) idle = setTimeout(lockNow, S.autoLock * 60e3); }
+// With "Never", the key stays in this browser's storage so the app opens without the passphrase.
+const rememberDevice = () => vault.storeDevice({ autoLock: S.autoLock, lock: S.autoLock === 0 ? S.lock : null });
 for (const e of ['pointerdown', 'keydown', 'scroll']) addEventListener(e, touch, { capture: true, passive: true });
 document.addEventListener('visibilitychange', () => {
   const grace = picking ? 10 * 60e3 : 60e3; // choosing a file also hides the app
   if (document.hidden) {
     hiddenAt = Date.now();
     document.body.classList.add('veil'); // keeps names out of the app switcher picture
-    if (S.data && !S.sample) { clearTimeout(idle); idle = setTimeout(lockNow, grace); }
+    if (locks()) { clearTimeout(idle); idle = setTimeout(lockNow, grace); }
   } else {
-    if (S.data && hiddenAt && Date.now() - hiddenAt > grace) return lockNow();
+    if (locks() && hiddenAt && Date.now() - hiddenAt > grace) return lockNow();
     document.body.classList.remove('veil');
     const now = new Date();
     if (S.data && now.toDateString() !== today.toDateString()) { compute(); main(); }
@@ -142,7 +148,7 @@ function setupColumns(sheets, source) {
       a.columns[a.map.id].mode = 'mask'; a.columns[a.map.name].mode = 'show';
       const keep = a.columns.map((_, i) => i).filter((i) => a.columns[i].mode !== 'drop');
       const data = {
-        source, autoLock: previous?.autoLock || 3, leftOut: a.columns.filter((c) => c.mode === 'drop').map((c) => c.name),
+        source, leftOut: a.columns.filter((c) => c.mode === 'drop').map((c) => c.name),
         columns: keep.map((i) => a.columns[i]), rows: a.rows.map((r) => keep.map((i) => r[i])),
         map: Object.fromEntries(Object.entries(a.map).map(([k, i]) => [k, keep.indexOf(i)])),
       };
@@ -236,15 +242,12 @@ async function persist() {
 }
 function compute() {
   today = new Date();
-  const { rows, map } = S.data, seen = new Map();
-  clients = rows.map((row, i) => {
-    const p = parseId(row[map.id], today), c = { row, i, name: row[map.name] || 'No name', p, problem: p.problem };
-    if (p.ok) { c.next = nextBirthday(p, today); c.age = ageOn(p, today); seen.set(p.id, [...(seen.get(p.id) || []), c]); }
-    return c;
-  });
-  for (const same of seen.values()) if (same.length > 1) same.forEach((c) => { c.problem = 'Another client has the same ID number'; });
+  clients = buildClients(S.data, today);
 }
-function start() { compute(); S.month = today.getMonth(); S.view = 'dashboard'; S.filter = 'all'; S.q = ''; touch(); main(); }
+function start() {
+  if (!S.sample) { S.autoLock ??= S.data.autoLock || 3; rememberDevice().catch(() => {}); }
+  compute(); S.month = today.getMonth(); S.view = 'dashboard'; S.filter = 'all'; S.q = ''; touch(); main();
+}
 
 // ---------- the app ----------
 function main() {
@@ -312,15 +315,17 @@ function breakdown() {
   columns.forEach((col, i) => {
     if (col.mode !== 'show' || i === map.id || i === map.name) return;
     const distinct = new Set(rows.map((r) => r[i].toLowerCase())).size;
-    if (distinct > 1 && distinct <= 25 && distinct <= rows.length / 2) groups[`${col.name} `] = (c) => c.row[i] || 'Blank';
+    if (distinct > 1 && distinct <= 25 && distinct <= rows.length / 2) groups[`${col.name} `] = (c) => valuesOf(c, i).map((v) => v || 'Blank');
   });
   if (!groups[S.by]) S.by = 'Gender';
   const tally = new Map();
-  clients.forEach((c) => { const v = groups[S.by](c), k = v.toLowerCase(), e = tally.get(k) || [v, 0]; e[1]++; tally.set(k, e); });
+  clients.forEach((c) => { for (const v of [groups[S.by](c)].flat()) { const k = v.toLowerCase(), e = tally.get(k) || [v, 0]; e[1]++; tally.set(k, e); } });
+  const several = clients.some((c) => Array.isArray(groups[S.by](c)) && groups[S.by](c).length > 1);
   let out = [...tally.values()].sort((a, b) => b[1] - a[1]);
   if (out.length > 9) out = [...out.slice(0, 8), ['All others', out.slice(8).reduce((n, r) => n + r[1], 0)]];
   return h('section', {}, h('h2', {}, 'Clients by group'),
-    field('Group by', select('group-by', Object.keys(groups).map((g) => [g, g.trim()]), S.by, (v) => { S.by = v; main(); document.getElementById('group-by').focus({ preventScroll: true }); })), bars(out));
+    field('Group by', select('group-by', Object.keys(groups).map((g) => [g, g.trim()]), S.by, (v) => { S.by = v; main(); document.getElementById('group-by').focus({ preventScroll: true }); })), bars(out),
+    several && h('p', { className: 'note' }, 'A client with more than one of these is counted in each.'));
 }
 
 function clientList() {
@@ -329,12 +334,12 @@ function clientList() {
     const q = S.q.trim().toLowerCase(), digits = q.replace(/\D/g, '');
     const visible = S.data.columns.map((c, i) => (c.mode === 'show' ? i : -1)).filter((i) => i >= 0);
     let list = clients.filter((c) => (S.filter === 'all' || (S.filter === 'week' ? c.next?.days <= 7 : c.problem))
-      && (!q || visible.some((i) => c.row[i].toLowerCase().includes(q)) || (digits.length >= 4 && /^[\d\s-]+$/.test(q) && c.p.id?.includes(digits))));
+      && (!q || visible.some((i) => c.rows.some((r) => r[i].toLowerCase().includes(q))) || (digits.length >= 4 && /^[\d\s-]+$/.test(q) && c.p.id?.includes(digits))));
     const byName = (a, b) => a.name.localeCompare(b.name);
     list.sort(S.sort === 'name' ? byName : (a, b) => (a.next?.days ?? 999) - (b.next?.days ?? 999) || byName(a, b));
     results.replaceChildren(h('p', { className: 'note', role: 'status' }, plural(list.length, 'client')),
       h('ul', { className: 'clients' }, list.slice(0, S.limit).map((c) => h('li', {}, h('button', { onclick: () => details(c) },
-        h('span', { className: 'who' }, h('strong', {}, c.name), h('span', {}, S.filter === 'check' ? c.problem : c.p.ok ? `${c.p.day} ${MONTHS[c.p.month - 1]}, age ${c.age}` : c.problem)),
+        h('span', { className: 'who' }, h('strong', {}, c.name), h('span', {}, S.filter === 'check' ? c.problem : c.p.ok ? `${c.p.day} ${MONTHS[c.p.month - 1]}, age ${c.age}${c.rows.length > 1 ? `, ${c.rows.length} records` : ''}` : c.problem)),
         c.next && h('span', { className: 'when' }, when(c.next.days)))))),
       list.length > S.limit && h('button', { className: 'quiet', onclick: () => { S.limit += 200; draw(); } }, 'Show more'));
   };
@@ -358,8 +363,8 @@ function details(c) {
     } }, 'Show');
     return h('span', { className: 'covered' }, text, b);
   };
-  const value = (col, i) => {
-    let v = c.row[i];
+  const value = (col, i, row) => {
+    let v = row[i];
     if (!v) return h('span', { className: 'note' }, 'Blank');
     if (i === map.id && c.p.ok) v = formatId(c.p.id);
     if (i === map.phone) {
@@ -368,12 +373,15 @@ function details(c) {
     }
     return col.mode === 'mask' ? covered(v) : v;
   };
+  const differs = (i) => i !== map.id && i !== map.name && valuesOf(c, i).length > 1;
   dialog(c.name, h('div', {},
     c.p.ok && h('div', { className: 'birthday' }, h('b', {}, `${c.p.day} ${MONTHS[c.p.month - 1]} ${c.p.year}`),
       h('span', {}, c.next.days === 0 ? `Turns ${c.next.turns} today` : `Turns ${c.next.turns} on ${dateText(c.next.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} (${when(c.next.days).toLowerCase()})`)),
     c.problem && h('p', { className: 'warn' }, h('strong', {}, 'Check this ID: '), c.problem),
-    h('dl', { className: 'facts' }, columns.map((col, i) => i !== map.name && line(col.name, value(col, i))),
-      c.p.ok && [line('Gender (from ID)', c.p.gender), line('Birthplace (from ID)', c.p.birthplace)])), 'client');
+    h('dl', { className: 'facts' }, columns.map((col, i) => i !== map.name && !differs(i) && line(col.name, value(col, i, c.rows[0]))),
+      c.p.ok && [line('Gender (from ID)', c.p.gender), line('Birthplace (from ID)', c.p.birthplace)]),
+    c.rows.length > 1 && [h('p', { className: 'note' }, `Merged from ${c.rows.length} rows in your Excel file.${columns.some((_, i) => differs(i)) ? ' What differs is listed for each record.' : ' They are identical.'}`),
+      columns.some((_, i) => differs(i)) && c.rows.map((r, n) => h('section', {}, h('h3', {}, `Record ${n + 1}`), h('dl', { className: 'facts' }, columns.map((col, i) => differs(i) && line(col.name, value(col, i, r))))))]), 'client');
 }
 
 function settings() {
@@ -387,9 +395,20 @@ function settings() {
       h('button', { className: 'primary', onclick: shareCopy }, 'Save encrypted copy'), fileButton('Open copy from Drive', (f) => openFile(f, err), 'quiet')),
     block('Client list', `${plural(clients.length, 'client')} from ${S.data.source}. When your Excel file changes, open it here to replace the list.`, fileButton('Open updated Excel file', (f) => openFile(f, err), 'quiet')),
     err,
-    h('section', { className: 'block' }, h('h2', {}, 'Automatic lock'), field('Lock when not used for', select('autolock', [[1, '1 minute'], [3, '3 minutes'], [10, '10 minutes']], S.data.autoLock, async (v) => { S.data.autoLock = +v; touch(); await persist(); })), h('p', { className: 'note' }, 'It also locks one minute after you switch to another app.')),
+    h('section', { className: 'block' }, h('h2', {}, 'Automatic lock'), field('Lock when not used for', select('autolock', [[1, '1 minute'], [3, '3 minutes'], [10, '10 minutes'], [0, 'Never on this device']], S.autoLock, (v) => (v === '0' ? neverLock() : setAutoLock(+v)))),
+      h('p', { className: 'note' }, S.autoLock === 0 ? 'Anyone who can open this unlocked device can open your client list. Tap Lock at the top to ask for the passphrase next time.' : 'It also locks one minute after you switch to another app. This choice applies to this device only.')),
     block('Passphrase', 'After a change, save a new encrypted copy to Google Drive and delete the old copies there, because they still open with the old passphrase.', h('button', { className: 'quiet', onclick: changePassphrase }, 'Change passphrase')),
     block('Remove from this device', 'Erases the encrypted list from this device only.', h('button', { className: 'danger', onclick: eraseDialog }, 'Erase')));
+}
+async function setAutoLock(minutes) {
+  S.autoLock = minutes; touch(); await rememberDevice(); main();
+}
+function neverLock() {
+  const d = dialog('Never lock on this device?', h('div', {},
+    h('p', {}, 'The app will open straight to your client list, even after your phone restarts. Your device\'s own screen lock becomes the only protection on this device.'),
+    h('p', {}, 'Do not use this on a shared computer or a device without a screen lock. The copy in Google Drive stays encrypted.'),
+    h('div', { className: 'actions' }, h('button', { className: 'primary', onclick: async () => { await setAutoLock(0); d.close(); } }, 'Never lock'))));
+  d.addEventListener('close', main); // puts the menu back if nothing was chosen
 }
 async function shareCopy() {
   const record = await vault.loadRecord(), name = `client-birthdays-vault-${record.savedAt.slice(0, 10)}.txt`;
@@ -408,7 +427,7 @@ function changePassphrase() {
   const d = dialog('Change passphrase', h('div', {}, field('Current passphrase', old), newPassphraseForm('Change passphrase', async (pass, err) => {
     try { await vault.open(await vault.loadRecord(), old.value); } catch { err.textContent = 'The current passphrase is not right.'; return; }
     S.lock = await vault.newLock(pass);
-    await persist(); d.close(); main(); toast('Passphrase changed. Save a new encrypted copy to Google Drive.');
+    await persist(); await rememberDevice(); d.close(); main(); toast('Passphrase changed. Save a new encrypted copy to Google Drive.');
   })));
 }
 
@@ -417,7 +436,16 @@ async function boot() {
   if (self !== top) return gate('Client birthdays', h('p', {}, 'For your safety, this app does not run inside another page.'));
   let record = null;
   try { record = await vault.loadRecord(); } catch { return gate('Client birthdays', h('p', {}, 'This browser is blocking storage. Turn off private browsing and open the app again.')); }
-  if (record) unlockScreen(record); else welcome();
+  if (!record) return welcome();
+  try {
+    const device = await vault.loadDevice();
+    S.autoLock = device?.autoLock ?? null;
+    if (device?.autoLock === 0 && device.lock?.salt === record.salt) {
+      S.data = await vault.openWith(record, device.lock); S.lock = device.lock; S.savedAt = record.savedAt;
+      return start();
+    }
+  } catch { S.data = S.lock = null; }
+  unlockScreen(record);
 }
 if (!DEMO && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 boot();

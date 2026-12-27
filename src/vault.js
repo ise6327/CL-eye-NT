@@ -30,10 +30,13 @@ export async function seal(data, lock) {
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: header(r) }, lock.key, plain);
   return { ...r, iv: b64(iv), ct: b64(new Uint8Array(ct)) };
 }
+export async function openWith(r, lock) {
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(r.iv), additionalData: header(r) }, lock.key, unb64(r.ct));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
 export async function open(r, passphrase) {
   const lock = { salt: r.salt, kdf: r.kdf, key: await deriveKey(passphrase, unb64(r.salt), r.kdf) };
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(r.iv), additionalData: header(r) }, lock.key, unb64(r.ct));
-  return { lock, data: JSON.parse(new TextDecoder().decode(plain)) };
+  return { lock, data: await openWith(r, lock) };
 }
 export function readRecord(text) {
   try {
@@ -58,4 +61,7 @@ function idb(mode, run) {
 }
 export const loadRecord = () => idb('readonly', (s) => s.get('record'));
 export const storeRecord = (r) => idb('readwrite', (s) => s.put(r, 'record'));
-export const eraseRecord = () => idb('readwrite', (s) => s.delete('record'));
+export const eraseRecord = () => idb('readwrite', (s) => s.clear());
+// Per-device settings. The key is stored only when the person chose never to lock on this device.
+export const loadDevice = () => idb('readonly', (s) => s.get('device'));
+export const storeDevice = (d) => idb('readwrite', (s) => s.put(d, 'device'));

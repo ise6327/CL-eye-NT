@@ -62,6 +62,33 @@ function ageOn(p, today2 = /* @__PURE__ */ new Date()) {
   return today2.getFullYear() - p.year - (birthdayIn(p, today2.getFullYear()) > midnight(today2) ? 1 : 0);
 }
 
+// src/clients.js
+var nameKey = (s) => s.toLowerCase().replace(/\b(bin|binti|bt|bte|b|a\s*\/\s*[lp]|[as]\s*\/\s*o|d\s*\/\s*o)\b\.?/g, " ").replace(/[^\p{L}\p{N}]/gu, "");
+function buildClients({ rows, map }, today2 = /* @__PURE__ */ new Date()) {
+  const byId = /* @__PURE__ */ new Map(), clients2 = [];
+  for (const row of rows) {
+    const p = parseId(row[map.id], today2), name = row[map.name] || "No name";
+    if (!p.ok) {
+      clients2.push({ rows: [row], name, p, problem: p.problem });
+      continue;
+    }
+    const same = byId.get(p.id) || [], found = same.find((c2) => nameKey(c2.name) === nameKey(name));
+    if (found) {
+      found.rows.push(row);
+      found.problem ||= p.problem;
+      continue;
+    }
+    const c = { rows: [row], name, p, problem: p.problem, next: nextBirthday(p, today2), age: ageOn(p, today2) };
+    clients2.push(c);
+    byId.set(p.id, [...same, c]);
+  }
+  for (const same of byId.values()) if (same.length > 1) same.forEach((c) => {
+    c.problem = "Same ID number as a client with a different name";
+  });
+  return clients2;
+}
+var valuesOf = (c, i2) => [...new Map(c.rows.map((r) => [r[i2].toLowerCase(), r[i2]])).values()];
+
 // node_modules/read-excel-file/modules/xml/saxen/parser.js
 function _typeof(o) {
   "@babel/helpers - typeof";
@@ -4517,10 +4544,13 @@ async function seal(data, lock) {
   const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: header(r) }, lock.key, plain);
   return { ...r, iv: b64(iv), ct: b64(new Uint8Array(ct)) };
 }
+async function openWith(r, lock) {
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(r.iv), additionalData: header(r) }, lock.key, unb64(r.ct));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
 async function open(r, passphrase) {
   const lock = { salt: r.salt, kdf: r.kdf, key: await deriveKey(passphrase, unb64(r.salt), r.kdf) };
-  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(r.iv), additionalData: header(r) }, lock.key, unb64(r.ct));
-  return { lock, data: JSON.parse(new TextDecoder().decode(plain)) };
+  return { lock, data: await openWith(r, lock) };
 }
 function readRecord(text) {
   try {
@@ -4551,7 +4581,9 @@ function idb(mode, run) {
 }
 var loadRecord = () => idb("readonly", (s) => s.get("record"));
 var storeRecord = (r) => idb("readwrite", (s) => s.put(r, "record"));
-var eraseRecord = () => idb("readwrite", (s) => s.delete("record"));
+var eraseRecord = () => idb("readwrite", (s) => s.clear());
+var loadDevice = () => idb("readonly", (s) => s.get("device"));
+var storeDevice = (d) => idb("readwrite", (s) => s.put(d, "device"));
 
 // src/sample.js
 function sampleData() {
@@ -4570,9 +4602,13 @@ function sampleData() {
     if (i2 === 51) id = "";
     rows.push([`${first[i2 % first.length]} ${last[i2 * 4 % 15]}`, id, `01${i2 % 9}-555 ${String(1e3 + i2 * 83).slice(0, 4)}`, `client${i2 + 1}@example.com`, plans[(i2 * 3 + (i2 >> 2)) % 4], cities[(i2 * 2 + (i2 >> 3)) % 5], `0000 ${1e3 + i2 * 61}`]);
   }
+  for (const [i2, plan] of [[0, "Motor"], [3, "Life"]]) {
+    const r = [...rows[i2]];
+    r[4] = plan;
+    rows.push(r);
+  }
   return {
     source: "Sample clients",
-    autoLock: 3,
     rows,
     map: { name: 0, id: 1, phone: 2 },
     columns: ["Name", "IC number", "Phone", "Email", "Policy type", "City", "Bank account"].map((name, i2) => ({ name, mode: i2 === 1 || i2 === 6 ? "mask" : "show" }))
@@ -4584,6 +4620,7 @@ var DEMO = false;
 var MONTHS = "January February March April May June July August September October November December".split(" ");
 var app = document.getElementById("app");
 var S = { data: null, lock: null, sample: false, view: "dashboard", month: (/* @__PURE__ */ new Date()).getMonth(), filter: "all", q: "", sort: "name", by: "Gender", limit: 100 };
+S.autoLock = null;
 var clients = [];
 var today = /* @__PURE__ */ new Date();
 function h(tag, props = {}, ...kids) {
@@ -4627,30 +4664,36 @@ function toast(text) {
 var idle;
 var hiddenAt = 0;
 var picking = false;
-function lockNow() {
+async function lockNow() {
   if (!S.data || S.sample) return;
   S.data = S.lock = null;
   clients = [];
   app.replaceChildren();
   document.querySelectorAll("dialog").forEach((d) => d.remove());
+  try {
+    await storeDevice({ autoLock: S.autoLock, lock: null });
+  } catch {
+  }
   location.reload();
 }
+var locks = () => S.data && !S.sample && S.autoLock !== 0;
 function touch() {
   clearTimeout(idle);
-  if (S.data && !S.sample) idle = setTimeout(lockNow, S.data.autoLock * 6e4);
+  if (locks()) idle = setTimeout(lockNow, S.autoLock * 6e4);
 }
+var rememberDevice = () => storeDevice({ autoLock: S.autoLock, lock: S.autoLock === 0 ? S.lock : null });
 for (const e of ["pointerdown", "keydown", "scroll"]) addEventListener(e, touch, { capture: true, passive: true });
 document.addEventListener("visibilitychange", () => {
   const grace = picking ? 10 * 6e4 : 6e4;
   if (document.hidden) {
     hiddenAt = Date.now();
     document.body.classList.add("veil");
-    if (S.data && !S.sample) {
+    if (locks()) {
       clearTimeout(idle);
       idle = setTimeout(lockNow, grace);
     }
   } else {
-    if (S.data && hiddenAt && Date.now() - hiddenAt > grace) return lockNow();
+    if (locks() && hiddenAt && Date.now() - hiddenAt > grace) return lockNow();
     document.body.classList.remove("veil");
     const now = /* @__PURE__ */ new Date();
     if (S.data && now.toDateString() !== today.toDateString()) {
@@ -4774,7 +4817,6 @@ function setupColumns(sheets, source) {
       const keep = a.columns.map((_, i2) => i2).filter((i2) => a.columns[i2].mode !== "drop");
       const data = {
         source,
-        autoLock: previous?.autoLock || 3,
         leftOut: a.columns.filter((c) => c.mode === "drop").map((c) => c.name),
         columns: keep.map((i2) => a.columns[i2]),
         rows: a.rows.map((r) => keep.map((i2) => r[i2])),
@@ -4904,21 +4946,14 @@ async function persist() {
 }
 function compute() {
   today = /* @__PURE__ */ new Date();
-  const { rows, map } = S.data, seen = /* @__PURE__ */ new Map();
-  clients = rows.map((row, i2) => {
-    const p = parseId(row[map.id], today), c = { row, i: i2, name: row[map.name] || "No name", p, problem: p.problem };
-    if (p.ok) {
-      c.next = nextBirthday(p, today);
-      c.age = ageOn(p, today);
-      seen.set(p.id, [...seen.get(p.id) || [], c]);
-    }
-    return c;
-  });
-  for (const same of seen.values()) if (same.length > 1) same.forEach((c) => {
-    c.problem = "Another client has the same ID number";
-  });
+  clients = buildClients(S.data, today);
 }
 function start() {
+  if (!S.sample) {
+    S.autoLock ??= S.data.autoLock || 3;
+    rememberDevice().catch(() => {
+    });
+  }
   compute();
   S.month = today.getMonth();
   S.view = "dashboard";
@@ -5046,15 +5081,18 @@ function breakdown() {
   columns.forEach((col, i2) => {
     if (col.mode !== "show" || i2 === map.id || i2 === map.name) return;
     const distinct = new Set(rows.map((r) => r[i2].toLowerCase())).size;
-    if (distinct > 1 && distinct <= 25 && distinct <= rows.length / 2) groups[`${col.name} `] = (c) => c.row[i2] || "Blank";
+    if (distinct > 1 && distinct <= 25 && distinct <= rows.length / 2) groups[`${col.name} `] = (c) => valuesOf(c, i2).map((v) => v || "Blank");
   });
   if (!groups[S.by]) S.by = "Gender";
   const tally = /* @__PURE__ */ new Map();
   clients.forEach((c) => {
-    const v = groups[S.by](c), k = v.toLowerCase(), e = tally.get(k) || [v, 0];
-    e[1]++;
-    tally.set(k, e);
+    for (const v of [groups[S.by](c)].flat()) {
+      const k = v.toLowerCase(), e = tally.get(k) || [v, 0];
+      e[1]++;
+      tally.set(k, e);
+    }
   });
+  const several = clients.some((c) => Array.isArray(groups[S.by](c)) && groups[S.by](c).length > 1);
   let out = [...tally.values()].sort((a, b) => b[1] - a[1]);
   if (out.length > 9) out = [...out.slice(0, 8), ["All others", out.slice(8).reduce((n, r) => n + r[1], 0)]];
   return h(
@@ -5066,7 +5104,8 @@ function breakdown() {
       main();
       document.getElementById("group-by").focus({ preventScroll: true });
     })),
-    bars(out)
+    bars(out),
+    several && h("p", { className: "note" }, "A client with more than one of these is counted in each.")
   );
 }
 function clientList() {
@@ -5074,7 +5113,7 @@ function clientList() {
   const draw = () => {
     const q = S.q.trim().toLowerCase(), digits = q.replace(/\D/g, "");
     const visible = S.data.columns.map((c, i2) => c.mode === "show" ? i2 : -1).filter((i2) => i2 >= 0);
-    let list = clients.filter((c) => (S.filter === "all" || (S.filter === "week" ? c.next?.days <= 7 : c.problem)) && (!q || visible.some((i2) => c.row[i2].toLowerCase().includes(q)) || digits.length >= 4 && /^[\d\s-]+$/.test(q) && c.p.id?.includes(digits)));
+    let list = clients.filter((c) => (S.filter === "all" || (S.filter === "week" ? c.next?.days <= 7 : c.problem)) && (!q || visible.some((i2) => c.rows.some((r) => r[i2].toLowerCase().includes(q))) || digits.length >= 4 && /^[\d\s-]+$/.test(q) && c.p.id?.includes(digits)));
     const byName = (a, b) => a.name.localeCompare(b.name);
     list.sort(S.sort === "name" ? byName : (a, b) => (a.next?.days ?? 999) - (b.next?.days ?? 999) || byName(a, b));
     results.replaceChildren(
@@ -5082,7 +5121,7 @@ function clientList() {
       h("ul", { className: "clients" }, list.slice(0, S.limit).map((c) => h("li", {}, h(
         "button",
         { onclick: () => details(c) },
-        h("span", { className: "who" }, h("strong", {}, c.name), h("span", {}, S.filter === "check" ? c.problem : c.p.ok ? `${c.p.day} ${MONTHS[c.p.month - 1]}, age ${c.age}` : c.problem)),
+        h("span", { className: "who" }, h("strong", {}, c.name), h("span", {}, S.filter === "check" ? c.problem : c.p.ok ? `${c.p.day} ${MONTHS[c.p.month - 1]}, age ${c.age}${c.rows.length > 1 ? `, ${c.rows.length} records` : ""}` : c.problem)),
         c.next && h("span", { className: "when" }, when(c.next.days))
       )))),
       list.length > S.limit && h("button", { className: "quiet", onclick: () => {
@@ -5127,8 +5166,8 @@ function details(c) {
     } }, "Show");
     return h("span", { className: "covered" }, text, b);
   };
-  const value = (col, i2) => {
-    let v = c.row[i2];
+  const value = (col, i2, row) => {
+    let v = row[i2];
     if (!v) return h("span", { className: "note" }, "Blank");
     if (i2 === map.id && c.p.ok) v = formatId(c.p.id);
     if (i2 === map.phone) {
@@ -5137,6 +5176,7 @@ function details(c) {
     }
     return col.mode === "mask" ? covered(v) : v;
   };
+  const differs = (i2) => i2 !== map.id && i2 !== map.name && valuesOf(c, i2).length > 1;
   dialog(c.name, h(
     "div",
     {},
@@ -5150,9 +5190,13 @@ function details(c) {
     h(
       "dl",
       { className: "facts" },
-      columns.map((col, i2) => i2 !== map.name && line(col.name, value(col, i2))),
+      columns.map((col, i2) => i2 !== map.name && !differs(i2) && line(col.name, value(col, i2, c.rows[0]))),
       c.p.ok && [line("Gender (from ID)", c.p.gender), line("Birthplace (from ID)", c.p.birthplace)]
-    )
+    ),
+    c.rows.length > 1 && [
+      h("p", { className: "note" }, `Merged from ${c.rows.length} rows in your Excel file.${columns.some((_, i2) => differs(i2)) ? " What differs is listed for each record." : " They are identical."}`),
+      columns.some((_, i2) => differs(i2)) && c.rows.map((r, n) => h("section", {}, h("h3", {}, `Record ${n + 1}`), h("dl", { className: "facts" }, columns.map((col, i2) => differs(i2) && line(col.name, value(col, i2, r))))))
+    ]
   ), "client");
 }
 function settings() {
@@ -5184,14 +5228,35 @@ function settings() {
     ),
     block("Client list", `${plural(clients.length, "client")} from ${S.data.source}. When your Excel file changes, open it here to replace the list.`, fileButton("Open updated Excel file", (f) => openFile(f, err2), "quiet")),
     err2,
-    h("section", { className: "block" }, h("h2", {}, "Automatic lock"), field("Lock when not used for", select("autolock", [[1, "1 minute"], [3, "3 minutes"], [10, "10 minutes"]], S.data.autoLock, async (v) => {
-      S.data.autoLock = +v;
-      touch();
-      await persist();
-    })), h("p", { className: "note" }, "It also locks one minute after you switch to another app.")),
+    h(
+      "section",
+      { className: "block" },
+      h("h2", {}, "Automatic lock"),
+      field("Lock when not used for", select("autolock", [[1, "1 minute"], [3, "3 minutes"], [10, "10 minutes"], [0, "Never on this device"]], S.autoLock, (v) => v === "0" ? neverLock() : setAutoLock(+v))),
+      h("p", { className: "note" }, S.autoLock === 0 ? "Anyone who can open this unlocked device can open your client list. Tap Lock at the top to ask for the passphrase next time." : "It also locks one minute after you switch to another app. This choice applies to this device only.")
+    ),
     block("Passphrase", "After a change, save a new encrypted copy to Google Drive and delete the old copies there, because they still open with the old passphrase.", h("button", { className: "quiet", onclick: changePassphrase }, "Change passphrase")),
     block("Remove from this device", "Erases the encrypted list from this device only.", h("button", { className: "danger", onclick: eraseDialog }, "Erase"))
   );
+}
+async function setAutoLock(minutes) {
+  S.autoLock = minutes;
+  touch();
+  await rememberDevice();
+  main();
+}
+function neverLock() {
+  const d = dialog("Never lock on this device?", h(
+    "div",
+    {},
+    h("p", {}, "The app will open straight to your client list, even after your phone restarts. Your device's own screen lock becomes the only protection on this device."),
+    h("p", {}, "Do not use this on a shared computer or a device without a screen lock. The copy in Google Drive stays encrypted."),
+    h("div", { className: "actions" }, h("button", { className: "primary", onclick: async () => {
+      await setAutoLock(0);
+      d.close();
+    } }, "Never lock"))
+  ));
+  d.addEventListener("close", main);
 }
 async function shareCopy() {
   const record = await loadRecord(), name = `client-birthdays-vault-${record.savedAt.slice(0, 10)}.txt`;
@@ -5223,6 +5288,7 @@ function changePassphrase() {
     }
     S.lock = await newLock(pass);
     await persist();
+    await rememberDevice();
     d.close();
     main();
     toast("Passphrase changed. Save a new encrypted copy to Google Drive.");
@@ -5237,8 +5303,20 @@ async function boot() {
   } catch {
     return gate("Client birthdays", h("p", {}, "This browser is blocking storage. Turn off private browsing and open the app again."));
   }
-  if (record) unlockScreen(record);
-  else welcome();
+  if (!record) return welcome();
+  try {
+    const device = await loadDevice();
+    S.autoLock = device?.autoLock ?? null;
+    if (device?.autoLock === 0 && device.lock?.salt === record.salt) {
+      S.data = await openWith(record, device.lock);
+      S.lock = device.lock;
+      S.savedAt = record.savedAt;
+      return start();
+    }
+  } catch {
+    S.data = S.lock = null;
+  }
+  unlockScreen(record);
 }
 if (!DEMO && "serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 boot();

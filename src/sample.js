@@ -15,8 +15,10 @@ export function sampleData() {
     if (i === 51) id = '';
     rows.push([`${first[i % first.length]} ${last[(i * 4) % 15]}`, id, `01${i % 9}-555 ${String(1000 + i * 83).slice(0, 4)}`, `client${i + 1}@example.com`, plans[(i * 3 + (i >> 2)) % 4], cities[(i * 2 + (i >> 3)) % 5], `0000 ${1000 + i * 61}`]);
   }
+  // Two clients with a second policy, so merging has something to show.
+  for (const [i, plan] of [[0, 'Motor'], [3, 'Life']]) { const r = [...rows[i]]; r[4] = plan; rows.push(r); }
   return {
-    source: 'Sample clients', autoLock: 3, rows, map: { name: 0, id: 1, phone: 2 },
+    source: 'Sample clients', rows, map: { name: 0, id: 1, phone: 2 },
     columns: ['Name', 'IC number', 'Phone', 'Email', 'Policy type', 'City', 'Bank account'].map((name, i) => ({ name, mode: i === 1 || i === 6 ? 'mask' : 'show' })),
   };
 }
