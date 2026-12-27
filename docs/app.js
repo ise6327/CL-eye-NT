@@ -4585,19 +4585,74 @@ var eraseRecord = () => idb("readwrite", (s) => s.clear());
 var loadDevice = () => idb("readonly", (s) => s.get("device"));
 var storeDevice = (d) => idb("readwrite", (s) => s.put(d, "device"));
 
+// src/names.js
+var TITLES = /^(tan sri|puan sri|toh puan|dato['’`]? ?(seri|sri|paduka|wira|hajjah|haji|hj|dr)?|datuk ?(seri|wira|patinggi|haji|dr)?|datin ?(seri|sri|paduka|wira|dr)?|tun|yb|prof|dr|ir|ts|haji|hajah|hajjah|hj|hjh|encik|en|puan|pn|cik|mr|mrs|ms|mdm|madam|miss)\.?\s+/i;
+var CHILD_OF = /\s+(bin|binti|binte|bint|bt|bte|bnt|bn|b|anak\s+(?:lelaki|perempuan)|anak|ak|a\s*[/\\]\s*[lpk]|[sd]\s*[/\\]\s*o)\.?\s+(?=\S)/i;
+var FAMILY = new Set(`ang au aw bong boo chai cham chan chang chau cheah chee chen cheng cheok cheong chew chia chiam chiang chiew chin ching chiu cho chong choo chooi chou chow choy choong chu chua chuah chui chung chong eng er fam fan fong foo foong fung gan goh gooi goon gui guan han hau heng hew hiew ho hoe hoh hong hoo hooi hor hoo how hui hwang kang kee keh khaw kho khong khoo khor khoong kiew ko koay koh kok kong koo kow kua kuan kueh kwan kwek kwok kwong lai lam lau law lau lee leong leow lew liang liao liau liaw liew lim lin ling liong liow liu lo loh loi loke loo looi looh low lu lua lui luk lum mah mak mok moo moy neo neoh ng ngai ngan ngeow ngo ngoh ngu ong ooi oon oh pang peh phang phoon phua poh pong poon pua pui quah quek saw seah see seet seow shee siah siaw siew sim sin siow sit siu soh soo soon soong su sum sung tai tam tan tang tay te tee teh teng teo teoh tew thong thoo tiew tiong toh tok tong tsang tse voon wee wong woo woon wu yam yang yap yau yaw yeap yee yeo yeoh yeong yew yim yin yip yiu yong yoong you young yu yuen yung zhang zhao zheng zhong zhou zhu`.split(/\s+/));
+var tidy = (s) => s === s.toUpperCase() || s === s.toLowerCase() ? s.toLowerCase().replace(/(^|[\s\-(.'’])(\p{L})/gu, (m, a, b) => /['’]/.test(a) ? m : a + b.toUpperCase()) : s;
+function givenName(full) {
+  let s = full.replace(/[,]/g, " ").replace(/\s+/g, " ").trim();
+  for (let t; (t = s.replace(TITLES, "")) !== s && t; ) s = t;
+  const done = (name, sure) => ({ name: tidy(name.trim()) || tidy(s), sure });
+  const parts = s.split(CHILD_OF);
+  let first = parts[0].split("@")[0].trim();
+  if (parts.length > 1 && first) return done(first.replace(/\s+(singh|kaur)$/i, ""), true);
+  if (/\s(singh|kaur)\b/i.test(first)) return done(first.split(/\s+(?:singh|kaur)\b/i)[0], true);
+  const words = first.split(" ");
+  if (words.length === 1) return done(first, true);
+  if (/^wan$/i.test(words[0])) return done(words.slice(1).join(" "), false);
+  const at = words.findIndex((w) => FAMILY.has(w.toLowerCase()));
+  if (at === 0) return done(words.slice(1).join(" "), true);
+  if (at > 0) return done(words.slice(0, at).join(" "), at === 1);
+  return done(words.length > 2 ? words.slice(0, -1).join(" ") : words[0], false);
+}
+
+// src/calendar.js
+var REMINDERS = { none: null, day: "PT9H", before: "-PT15H" };
+var p2 = (n) => String(n).padStart(2, "0");
+var ymd = (d) => `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}`;
+var escape = (s) => s.replace(/[\\;,]/g, "\\$&").replace(/\s+/g, " ").trim();
+function fold(line) {
+  const out = [];
+  let part = "", size = 0;
+  for (const ch of line) {
+    const n = new TextEncoder().encode(ch).length;
+    if (size + n > 74) {
+      out.push(part);
+      part = " ";
+      size = 1;
+    }
+    part += ch;
+    size += n;
+  }
+  return [...out, part].join("\r\n");
+}
+function toIcs(people, reminder = "day", now = /* @__PURE__ */ new Date()) {
+  const stamp = now.toISOString().replace(/[-:]|\.\d+/g, ""), alarm = REMINDERS[reminder];
+  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Client birthdays//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "X-WR-CALNAME:Client birthdays"];
+  for (const { uid, name, p } of people) {
+    const d = nextBirthday(p, now).date, end = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1), title = `Birthday: ${escape(name)}`;
+    const rule = p.month === 2 && p.day === 29 ? "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1" : "FREQ=YEARLY";
+    lines.push("BEGIN:VEVENT", `UID:${uid}`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${ymd(d)}`, `DTEND;VALUE=DATE:${ymd(end)}`, `RRULE:${rule}`, `SUMMARY:${title}`, "TRANSP:TRANSPARENT", "CLASS:PRIVATE");
+    if (alarm) lines.push("BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${title}`, `TRIGGER:${alarm}`, "END:VALARM");
+    lines.push("END:VEVENT");
+  }
+  return [...lines, "END:VCALENDAR", ""].map(fold).join("\r\n");
+}
+
 // src/sample.js
 function sampleData() {
   const first = "Aisyah Farid Mei Ling Kumar Nurul Hafiz Siti Wei Jie Priya Azman Kavitha Rahim Li Na Suresh Zainab Daniel Amira Jason Fatimah Arjun Salmah Ken Hui Min Ismail Deepa Rosnah Marcus Halim Anita".split(" ");
   const last = "Rahman Tan Abdullah Lim Nair Yusof Wong Ibrahim Raj Othman Lee Hassan Pillai Chong Karim".split(" ");
   const plans = ["Medical", "Life", "Investment", "Motor"], cities = ["Shah Alam", "Petaling Jaya", "Johor Bahru", "Ipoh", "George Town"];
   const codes = ["10", "14", "01", "08", "07", "10", "14", "12", "13", "03"];
-  const now = /* @__PURE__ */ new Date(), p2 = (n) => String(n).padStart(2, "0");
+  const now = /* @__PURE__ */ new Date(), p22 = (n) => String(n).padStart(2, "0");
   const rows = [];
   for (let i2 = 0; i2 < 64; i2++) {
     const near = [0, 2, 5, -4, 9, -11, 16][i2];
     const d = near === void 0 ? new Date(2001, i2 * 7 % 12, 1 + i2 * 11 % 28) : new Date(now.getFullYear(), now.getMonth(), now.getDate() + near);
     const yy = [58, 63, 67, 71, 74, 78, 81, 84, 86, 88, 90, 92, 94, 96, 99, 1, 3][i2 * 5 % 17];
-    let id = `${p2(yy)}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${codes[i2 % 10]}-${5e3 + i2 * 37}`;
+    let id = `${p22(yy)}${p22(d.getMonth() + 1)}${p22(d.getDate())}-${codes[i2 % 10]}-${5e3 + i2 * 37}`;
     if (i2 === 40) id = "881332-10-5512";
     if (i2 === 51) id = "";
     rows.push([`${first[i2 % first.length]} ${last[i2 * 4 % 15]}`, id, `01${i2 % 9}-555 ${String(1e3 + i2 * 83).slice(0, 4)}`, `client${i2 + 1}@example.com`, plans[(i2 * 3 + (i2 >> 2)) % 4], cities[(i2 * 2 + (i2 >> 3)) % 5], `0000 ${1e3 + i2 * 61}`]);
@@ -4619,7 +4674,7 @@ function sampleData() {
 var DEMO = false;
 var MONTHS = "January February March April May June July August September October November December".split(" ");
 var app = document.getElementById("app");
-var S = { data: null, lock: null, sample: false, view: "dashboard", month: (/* @__PURE__ */ new Date()).getMonth(), filter: "all", q: "", sort: "name", by: "Gender", limit: 100 };
+var S = { data: null, lock: null, sample: false, view: "dashboard", month: (/* @__PURE__ */ new Date()).getMonth(), filter: "all", q: "", sort: "name", by: "Gender", limit: 100, reminder: "day" };
 S.autoLock = null;
 var clients = [];
 var today = /* @__PURE__ */ new Date();
@@ -4817,6 +4872,7 @@ function setupColumns(sheets, source) {
       const keep = a.columns.map((_, i2) => i2).filter((i2) => a.columns[i2].mode !== "drop");
       const data = {
         source,
+        calendar: previous?.calendar || {},
         leftOut: a.columns.filter((c) => c.mode === "drop").map((c) => c.name),
         columns: keep.map((i2) => a.columns[i2]),
         rows: a.rows.map((r) => keep.map((i2) => r[i2])),
@@ -4977,7 +5033,7 @@ function main() {
       h("nav", { "aria-label": "Main" }, tab("dashboard", "Dashboard"), tab("clients", "Clients"), tab("settings", "Settings")),
       !S.sample && h("button", { className: "lock", onclick: lockNow }, "Lock")
     )),
-    { dashboard, clients: clientList, settings }[S.view]()
+    { dashboard, clients: clientList, settings, calendar: calendarScreen }[S.view]()
   );
 }
 var monthOf = (m) => {
@@ -5228,6 +5284,11 @@ function settings() {
     ),
     block("Client list", `${plural(clients.length, "client")} from ${S.data.source}. When your Excel file changes, open it here to replace the list.`, fileButton("Open updated Excel file", (f) => openFile(f, err2), "quiet")),
     err2,
+    block("Birthdays in your calendar", "Make a calendar file so birthdays show in your calendar and its widget. It holds only given names, days and months.", h("button", { className: "quiet", onclick: () => {
+      S.view = "calendar";
+      main();
+      scrollTo(0, 0);
+    } }, "Add birthdays to calendar")),
     h(
       "section",
       { className: "block" },
@@ -5237,6 +5298,66 @@ function settings() {
     ),
     block("Passphrase", "After a change, save a new encrypted copy to Google Drive and delete the old copies there, because they still open with the old passphrase.", h("button", { className: "quiet", onclick: changePassphrase }, "Change passphrase")),
     block("Remove from this device", "Erases the encrypted list from this device only.", h("button", { className: "danger", onclick: eraseDialog }, "Erase"))
+  );
+}
+function calendarScreen() {
+  const saved = S.data.calendar ||= {};
+  const people = clients.filter((c) => c.p.ok).map((c) => {
+    const key = `${c.p.id} ${c.name}`, old = saved[key], guess = givenName(c.name);
+    return { c, key, name: old?.name ?? guess.name, guess: guess.name, sure: guess.sure || old?.name !== void 0, on: !old?.off };
+  }).sort((a, b) => a.sure - b.sure || a.c.name.localeCompare(b.c.name));
+  const unsure = people.filter((x2) => !x2.sure).length, err2 = errorBox();
+  const count = h("p", { className: "note", role: "status" }), boxes = [];
+  const update = () => {
+    count.textContent = `${plural(people.filter((x2) => x2.on).length, "client")} selected`;
+  };
+  const setAll = (test) => {
+    people.forEach((x2, i2) => {
+      x2.on = test(x2);
+      boxes[i2].checked = x2.on;
+    });
+    update();
+  };
+  const rows = people.map((x2, i2) => h(
+    "li",
+    {},
+    boxes[i2] = h("input", { type: "checkbox", checked: x2.on, "aria-label": `Include ${x2.c.name}`, onchange: (e) => {
+      x2.on = e.target.checked;
+      update();
+    } }),
+    h("span", { className: "who" }, h("span", {}, x2.c.name), !x2.sure && h("strong", { className: "check" }, "Check this name")),
+    h("input", { type: "text", value: x2.name, autocomplete: "off", "aria-label": `Given name of ${x2.c.name}`, oninput: (e) => {
+      x2.name = e.target.value;
+    } })
+  ));
+  const go = h("button", { className: "primary", onclick: async () => {
+    const chosen = people.filter((x2) => x2.on);
+    err2.textContent = !chosen.length ? "Select at least one client." : chosen.some((x2) => !x2.name.trim()) ? "One of the selected clients has no name. Type one or untick that client." : "";
+    if (err2.textContent) return;
+    for (const x2 of people) {
+      const e = saved[x2.key] ||= { uid: crypto.randomUUID() };
+      x2.on ? delete e.off : e.off = true;
+      if (x2.name.trim() && (x2.name.trim() !== x2.guess || !x2.sure)) e.name = x2.name.trim();
+      else if (x2.name.trim() === x2.guess) delete e.name;
+    }
+    const file = new File([toIcs(chosen.map((x2) => ({ uid: saved[x2.key].uid, name: x2.name.trim(), p: x2.c.p })), S.reminder)], "client-birthdays.ics", { type: "text/calendar" });
+    await persist();
+    await saveFile(file, "Calendar file downloaded. Import it into your calendar.");
+  } }, "Make calendar file");
+  update();
+  return h(
+    "main",
+    { className: "wrap page" },
+    h("h1", {}, "Add birthdays to calendar"),
+    h("p", {}, "Only the names below, with the day and month, go into the file. ID numbers, birth years and everything else stay in this app. The file is not encrypted."),
+    unsure > 0 && h("p", { className: "warn" }, `${plural(unsure, "name")} did not match a known pattern. ${unsure === 1 ? "It is" : "They are"} listed first, so please check ${unsure === 1 ? "it" : "them"}.`),
+    h("div", { className: "filters" }, field("Remind me", select("reminder", [["day", "On the day, 9 am"], ["before", "The day before, 9 am"], ["none", "No reminder"]], S.reminder, (v) => {
+      S.reminder = v;
+    }))),
+    h("div", { className: "actions" }, go, h("button", { className: "quiet", onclick: () => setAll(() => true) }, "Select all"), h("button", { className: "quiet", onclick: () => setAll(() => false) }, "Select none")),
+    err2,
+    count,
+    h("ul", { className: "names" }, rows)
   );
 }
 async function setAutoLock(minutes) {
@@ -5261,6 +5382,9 @@ function neverLock() {
 async function shareCopy() {
   const record = await loadRecord(), name = `client-birthdays-vault-${record.savedAt.slice(0, 10)}.txt`;
   const file = new File([JSON.stringify(record)], name, { type: "text/plain" });
+  await saveFile(file, "Encrypted copy downloaded. Upload it to your Google Drive.");
+}
+async function saveFile(file, done) {
   if (navigator.canShare?.({ files: [file] })) {
     picking = true;
     try {
@@ -5273,9 +5397,9 @@ async function shareCopy() {
     }
   }
   const url = URL.createObjectURL(file);
-  h("a", { href: url, download: name }).click();
+  h("a", { href: url, download: file.name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 6e4);
-  toast("Encrypted copy downloaded. Upload it to your Google Drive.");
+  toast(done);
 }
 function changePassphrase() {
   const old = secretInput("old-pass", "current-password");

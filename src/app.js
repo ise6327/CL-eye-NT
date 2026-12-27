@@ -2,12 +2,14 @@ import { parseId, formatId, birthdayIn } from './mykad.js';
 import { buildClients, valuesOf } from './clients.js';
 import { readSheets, analyse, FileProblem } from './sheet.js';
 import * as vault from './vault.js';
+import { givenName } from './names.js';
+import { toIcs } from './calendar.js';
 import { sampleData } from './sample.js';
 
 const DEMO = __DEMO__; // true only in the sample-data preview build
 const MONTHS = 'January February March April May June July August September October November December'.split(' ');
 const app = document.getElementById('app');
-const S = { data: null, lock: null, sample: false, view: 'dashboard', month: new Date().getMonth(), filter: 'all', q: '', sort: 'name', by: 'Gender', limit: 100 };
+const S = { data: null, lock: null, sample: false, view: 'dashboard', month: new Date().getMonth(), filter: 'all', q: '', sort: 'name', by: 'Gender', limit: 100, reminder: 'day' };
 S.autoLock = null; // minutes, 0 for never; kept per device, not in the shared copy
 let clients = [], today = new Date();
 
@@ -148,7 +150,7 @@ function setupColumns(sheets, source) {
       a.columns[a.map.id].mode = 'mask'; a.columns[a.map.name].mode = 'show';
       const keep = a.columns.map((_, i) => i).filter((i) => a.columns[i].mode !== 'drop');
       const data = {
-        source, leftOut: a.columns.filter((c) => c.mode === 'drop').map((c) => c.name),
+        source, calendar: previous?.calendar || {}, leftOut: a.columns.filter((c) => c.mode === 'drop').map((c) => c.name),
         columns: keep.map((i) => a.columns[i]), rows: a.rows.map((r) => keep.map((i) => r[i])),
         map: Object.fromEntries(Object.entries(a.map).map(([k, i]) => [k, keep.indexOf(i)])),
       };
@@ -257,7 +259,7 @@ function main() {
     h('header', { className: 'bar' }, h('div', { className: 'wrap' }, h('strong', {}, 'Client birthdays'),
       h('nav', { 'aria-label': 'Main' }, tab('dashboard', 'Dashboard'), tab('clients', 'Clients'), tab('settings', 'Settings')),
       !S.sample && h('button', { className: 'lock', onclick: lockNow }, 'Lock'))),
-    { dashboard, clients: clientList, settings }[S.view]());
+    { dashboard, clients: clientList, settings, calendar: calendarScreen }[S.view]());
 }
 
 const monthOf = (m) => {
@@ -395,10 +397,48 @@ function settings() {
       h('button', { className: 'primary', onclick: shareCopy }, 'Save encrypted copy'), fileButton('Open copy from Drive', (f) => openFile(f, err), 'quiet')),
     block('Client list', `${plural(clients.length, 'client')} from ${S.data.source}. When your Excel file changes, open it here to replace the list.`, fileButton('Open updated Excel file', (f) => openFile(f, err), 'quiet')),
     err,
+    block('Birthdays in your calendar', 'Make a calendar file so birthdays show in your calendar and its widget. It holds only given names, days and months.', h('button', { className: 'quiet', onclick: () => { S.view = 'calendar'; main(); scrollTo(0, 0); } }, 'Add birthdays to calendar')),
     h('section', { className: 'block' }, h('h2', {}, 'Automatic lock'), field('Lock when not used for', select('autolock', [[1, '1 minute'], [3, '3 minutes'], [10, '10 minutes'], [0, 'Never on this device']], S.autoLock, (v) => (v === '0' ? neverLock() : setAutoLock(+v)))),
       h('p', { className: 'note' }, S.autoLock === 0 ? 'Anyone who can open this unlocked device can open your client list. Tap Lock at the top to ask for the passphrase next time.' : 'It also locks one minute after you switch to another app. This choice applies to this device only.')),
     block('Passphrase', 'After a change, save a new encrypted copy to Google Drive and delete the old copies there, because they still open with the old passphrase.', h('button', { className: 'quiet', onclick: changePassphrase }, 'Change passphrase')),
     block('Remove from this device', 'Erases the encrypted list from this device only.', h('button', { className: 'danger', onclick: eraseDialog }, 'Erase')));
+}
+// S.data.calendar remembers, by client, the names corrected here and a random label for each event. The ID itself
+// never goes in the calendar file, not even scrambled, because scrambled IDs can be worked out again.
+function calendarScreen() {
+  const saved = S.data.calendar ||= {};
+  const people = clients.filter((c) => c.p.ok).map((c) => {
+    const key = `${c.p.id} ${c.name}`, old = saved[key], guess = givenName(c.name);
+    return { c, key, name: old?.name ?? guess.name, guess: guess.name, sure: guess.sure || old?.name !== undefined, on: !old?.off };
+  }).sort((a, b) => a.sure - b.sure || a.c.name.localeCompare(b.c.name));
+  const unsure = people.filter((x) => !x.sure).length, err = errorBox();
+  const count = h('p', { className: 'note', role: 'status' }), boxes = [];
+  const update = () => { count.textContent = `${plural(people.filter((x) => x.on).length, 'client')} selected`; };
+  const setAll = (test) => { people.forEach((x, i) => { x.on = test(x); boxes[i].checked = x.on; }); update(); };
+  const rows = people.map((x, i) => h('li', {},
+    boxes[i] = h('input', { type: 'checkbox', checked: x.on, 'aria-label': `Include ${x.c.name}`, onchange: (e) => { x.on = e.target.checked; update(); } }),
+    h('span', { className: 'who' }, h('span', {}, x.c.name), !x.sure && h('strong', { className: 'check' }, 'Check this name')),
+    h('input', { type: 'text', value: x.name, autocomplete: 'off', 'aria-label': `Given name of ${x.c.name}`, oninput: (e) => { x.name = e.target.value; } })));
+  const go = h('button', { className: 'primary', onclick: async () => {
+    const chosen = people.filter((x) => x.on);
+    err.textContent = !chosen.length ? 'Select at least one client.' : chosen.some((x) => !x.name.trim()) ? 'One of the selected clients has no name. Type one or untick that client.' : '';
+    if (err.textContent) return;
+    for (const x of people) {
+      const e = saved[x.key] ||= { uid: crypto.randomUUID() };
+      x.on ? delete e.off : e.off = true;
+      if (x.name.trim() && (x.name.trim() !== x.guess || !x.sure)) e.name = x.name.trim(); else if (x.name.trim() === x.guess) delete e.name;
+    }
+    const file = new File([toIcs(chosen.map((x) => ({ uid: saved[x.key].uid, name: x.name.trim(), p: x.c.p })), S.reminder)], 'client-birthdays.ics', { type: 'text/calendar' });
+    await persist();
+    await saveFile(file, 'Calendar file downloaded. Import it into your calendar.');
+  } }, 'Make calendar file');
+  update();
+  return h('main', { className: 'wrap page' }, h('h1', {}, 'Add birthdays to calendar'),
+    h('p', {}, 'Only the names below, with the day and month, go into the file. ID numbers, birth years and everything else stay in this app. The file is not encrypted.'),
+    unsure > 0 && h('p', { className: 'warn' }, `${plural(unsure, 'name')} did not match a known pattern. ${unsure === 1 ? 'It is' : 'They are'} listed first, so please check ${unsure === 1 ? 'it' : 'them'}.`),
+    h('div', { className: 'filters' }, field('Remind me', select('reminder', [['day', 'On the day, 9 am'], ['before', 'The day before, 9 am'], ['none', 'No reminder']], S.reminder, (v) => { S.reminder = v; }))),
+    h('div', { className: 'actions' }, go, h('button', { className: 'quiet', onclick: () => setAll(() => true) }, 'Select all'), h('button', { className: 'quiet', onclick: () => setAll(() => false) }, 'Select none')),
+    err, count, h('ul', { className: 'names' }, rows));
 }
 async function setAutoLock(minutes) {
   S.autoLock = minutes; touch(); await rememberDevice(); main();
@@ -413,14 +453,17 @@ function neverLock() {
 async function shareCopy() {
   const record = await vault.loadRecord(), name = `client-birthdays-vault-${record.savedAt.slice(0, 10)}.txt`;
   const file = new File([JSON.stringify(record)], name, { type: 'text/plain' });
+  await saveFile(file, 'Encrypted copy downloaded. Upload it to your Google Drive.');
+}
+async function saveFile(file, done) {
   if (navigator.canShare?.({ files: [file] })) {
     picking = true;
     try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; } finally { picking = false; }
   }
   const url = URL.createObjectURL(file);
-  h('a', { href: url, download: name }).click();
+  h('a', { href: url, download: file.name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 60e3);
-  toast('Encrypted copy downloaded. Upload it to your Google Drive.');
+  toast(done);
 }
 function changePassphrase() {
   const old = secretInput('old-pass', 'current-password');
