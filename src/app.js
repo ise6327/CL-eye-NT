@@ -154,8 +154,8 @@ function setupColumns(sheets, source) {
 }
 
 function passphraseProblem(p, again) {
-  if (p.length < 12) return 'Use at least 12 characters.';
-  if (/^\d+$/.test(p) || new Set(p.toLowerCase()).size < 6) return 'That is too easy to guess. Use four or more unrelated words.';
+  if (p.length < 7) return 'Use at least 7 characters.';
+  if (/^\d+$/.test(p) || new Set(p.toLowerCase()).size < 4) return 'That is too easy to guess. Mix letters with numbers or symbols.';
   if (p !== again) return 'The two entries do not match.';
 }
 const secretInput = (id, kind) => h('input', { id, type: 'password', autocomplete: kind, required: true, autocapitalize: 'none', spellcheck: 'false' });
@@ -173,7 +173,7 @@ function newPassphraseForm(label, onsubmit) {
     await new Promise((r) => setTimeout(r, 30));
     try { await onsubmit(p.value, err); } catch { err.textContent = 'The data could not be saved on this device. Check that private browsing is off.'; }
     go.disabled = false; go.textContent = label;
-  } }, userField(), field('New passphrase', p, 'Four or more unrelated words work well.'), field('Type it again', again), err, h('div', { className: 'actions' }, go));
+  } }, userField(), field('New passphrase', p, 'At least 7 characters, not only numbers. Longer is safer.'), field('Type it again', again), err, h('div', { className: 'actions' }, go));
 }
 function createPassphrase(data) {
   gate('Choose a passphrase',
