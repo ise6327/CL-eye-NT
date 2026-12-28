@@ -5,6 +5,7 @@ import * as vault from './vault.js';
 import { givenName } from './names.js';
 import { toIcs } from './calendar.js';
 import { THEMES } from './themes.js';
+import { STATUS, MESSAGE, newReview, guessColumns, buildPolicies, markedOn, mergeMarks, fillMessage } from './policy.js';
 import { sampleData } from './sample.js';
 
 const DEMO = __DEMO__; // true only in the sample-data preview build
@@ -12,7 +13,7 @@ const MONTHS = 'January February March April May June July August September Octo
 const app = document.getElementById('app');
 const S = { data: null, lock: null, sample: false, view: 'dashboard', month: new Date().getMonth(), filter: 'all', q: '', sort: 'name', by: 'Gender', limit: 100, reminder: 'day' };
 S.autoLock = null; // minutes, 0 for never; kept per device, not in the shared copy
-let clients = [], today = new Date();
+let policies = [], clients = [], today = new Date();
 
 // ---------- small helpers ----------
 // Every value goes in as text, never as markup, so nothing in the Excel file can run as code.
@@ -77,7 +78,7 @@ function themePicker() {
 let idle, hiddenAt = 0, picking = false;
 async function lockNow() {
   if (!S.data || S.sample) return;
-  S.data = S.lock = null; clients = [];
+  S.data = S.lock = null; clients = []; policies = [];
   app.replaceChildren();
   document.querySelectorAll('dialog').forEach((d) => d.remove());
   try { await vault.storeDevice({ autoLock: S.autoLock, lock: null }); } catch { /* storage is gone, so nothing is kept */ }
@@ -174,7 +175,7 @@ function setupColumns(sheets, source) {
       a.columns[a.map.id].mode = 'mask'; a.columns[a.map.name].mode = 'show';
       const keep = a.columns.map((_, i) => i).filter((i) => a.columns[i].mode !== 'drop');
       const data = {
-        source, calendar: previous?.calendar || {}, leftOut: a.columns.filter((c) => c.mode === 'drop').map((c) => c.name),
+        source, listAt: Date.now(), calendar: previous?.calendar || {}, review: previous?.review, leftOut: a.columns.filter((c) => c.mode === 'drop').map((c) => c.name),
         columns: keep.map((i) => a.columns[i]), rows: a.rows.map((r) => keep.map((i) => r[i])),
         map: Object.fromEntries(Object.entries(a.map).map(([k, i]) => [k, keep.indexOf(i)])),
       };
@@ -230,16 +231,25 @@ function unlockScreen(record, incoming) {
       const { data, lock } = await vault.open(record, p.value);
       if (incoming) {
         const current = await vault.loadRecord();
-        if (current && current.savedAt > record.savedAt && !form.dataset.sure) {
+        // Read this device's own list too, if the same passphrase opens it, to keep what was marked here.
+        const mine = current && await vault.open(current, p.value).then((x) => x.data, () => null);
+        const older = mine ? (mine.listAt || 0) > (data.listAt || 0) : current && current.savedAt > record.savedAt;
+        if (older && !form.dataset.sure) {
           form.dataset.sure = '1';
-          err.textContent = `This copy is from ${dateText(new Date(record.savedAt))} and is older than the list already on this device. Tap Unlock again to use it anyway.`;
+          err.textContent = `The client list in this copy is older than the one already on this device (copy saved ${dateText(new Date(record.savedAt))}). Tap Unlock again to use it anyway.`;
           go.disabled = false; go.textContent = 'Unlock';
           return;
         }
         await vault.storeRecord(record);
         navigator.storage?.persist?.();
-      }
-      S.data = data; S.lock = lock; S.savedAt = record.savedAt; S.sample = false;
+        if (mine) {
+          data.calendar = { ...mine.calendar, ...data.calendar };
+          const latest = (current.savedAt > record.savedAt && mine.review) || data.review || mine.review;
+          if (latest) data.review = { ...latest, marks: mergeMarks(mine.review?.marks, data.review?.marks) };
+        }
+        S.data = data; S.lock = lock; S.sample = false;
+        if (mine) await persist(); else S.savedAt = record.savedAt;
+      } else { S.data = data; S.lock = lock; S.savedAt = record.savedAt; S.sample = false; }
       start();
     } catch {
       err.textContent = 'That passphrase did not unlock the list.';
@@ -269,6 +279,9 @@ async function persist() {
 function compute() {
   today = new Date();
   clients = buildClients(S.data, today);
+  const { columns, rows } = S.data, review = S.data.review ||= newReview(columns, rows);
+  if (!columns.some((c) => c.name === review.start)) Object.assign(review, guessColumns(columns, rows)); // a new Excel file can have other headings
+  policies = buildPolicies(clients, columns, review, today);
 }
 function start() {
   if (!S.sample) { S.autoLock ??= S.data.autoLock || 3; rememberDevice().catch(() => {}); }
@@ -281,9 +294,9 @@ function main() {
   const tab = (id, label) => h('button', { 'aria-current': S.view === id ? 'page' : null, onclick: () => { S.view = id; main(); scrollTo(0, 0); } }, label);
   show(
     h('header', { className: 'bar' }, h('div', { className: 'wrap' }, h('strong', {}, 'Client birthdays'),
-      h('nav', { 'aria-label': 'Main' }, tab('dashboard', 'Dashboard'), tab('clients', 'Clients'), tab('settings', 'Settings')),
+      h('nav', { 'aria-label': 'Main' }, tab('dashboard', 'Dashboard'), tab('clients', 'Clients'), tab('reviews', 'Reviews'), tab('settings', 'Settings')),
       !S.sample && h('button', { className: 'lock', onclick: lockNow }, 'Lock'))),
-    { dashboard, clients: clientList, settings, calendar: calendarScreen }[S.view]());
+    { dashboard, clients: clientList, reviews, settings, calendar: calendarScreen }[S.view]());
 }
 
 const monthOf = (m) => {
@@ -321,7 +334,8 @@ function dashboard() {
         list.length ? h('ol', { className: 'birthdays' }, list.map(row)) : h('p', { className: 'note' }, 'No client has a birthday in this month.'),
         !thisMonth && h('button', { className: 'quiet', onclick: () => setMonth(today.getMonth()) }, `Back to ${MONTHS[today.getMonth()]}`)),
       h('div', { className: 'stats' },
-        h('div', { className: 'tiles' }, tile(clients.length, 'Clients', go('all')), tile(soon, 'Birthdays in the next 7 days', go('week')), tile(check, 'IDs to check', go('check'))),
+        h('div', { className: 'tiles' }, tile(clients.length, 'Clients', go('all')), tile(soon, 'Birthdays in the next 7 days', go('week')), tile(check, 'IDs to check', go('check')),
+          S.data.review.start && tile(policies.filter((x) => x.state === 'due').length, 'Policies to review', () => { S.view = 'reviews'; S.due = 'due'; main(); scrollTo(0, 0); })),
         ageChart(), breakdown())));
 }
 
@@ -379,6 +393,48 @@ function clientList() {
     results);
 }
 
+// ---------- policy reviews ----------
+const running = (x) => (x.years < 1 ? 'Running for less than a year' : `Running for ${plural(x.years, 'year')}`);
+const shortDate = (d) => dateText(d, { day: 'numeric', month: 'short', year: 'numeric' });
+const nameFor = (c) => S.data.calendar?.[`${c.p.id} ${c.name}`]?.name ?? givenName(c.name).name;
+async function setMark(x, status) {
+  const now = new Date();
+  S.data.review.marks[x.key] = { status, on: markedOn(now), at: +now };
+  compute();
+  try { await persist(); } catch { toast('This mark could not be saved on this device.'); }
+}
+function reviews() {
+  const { columns, review } = S.data;
+  if (!review.start) return h('main', { className: 'wrap page' }, h('h1', {}, 'Policies to review'),
+    h('p', {}, 'No policy start date column was recognised. If your list has one, choose it here.'), reviewColumns(),
+    h('p', { className: 'note' }, 'If it is missing from the list, add it to your Excel file or open the file again and do not leave that column out.'));
+  const groups = [['due', 'Due now'], ['soon', 'Due in the next 90 days'], ['contacted', 'Contacted'], ['closed', 'Upgraded or not interested'], ['later', 'Not due yet'], ['unknown', 'Start date missing or unclear']];
+  const count = (id) => policies.filter((x) => x.state === id).length;
+  if (!groups.some(([id]) => id === S.due)) S.due = 'due';
+  const list = policies.filter((x) => x.state === S.due), max = S.limit;
+  const right = (x) => (x.state === 'due' ? (x.days === 0 ? 'Due today' : `Due ${shortDate(x.due)}`) : x.state === 'soon' ? when(x.days) : x.mark ? `${STATUS[x.mark.status]}` : x.due ? shortDate(x.due) : '');
+  return h('main', { className: 'wrap page' }, h('h1', {}, 'Policies to review'),
+    h('p', {}, `Policies that have run for ${plural(review.years, 'year')} or more. You can change the number of years in Settings.`),
+    field('Show', select('due', groups.map(([id, label]) => [id, `${label} (${count(id)})`]), S.due, (v) => { S.due = v; S.limit = 100; main(); document.getElementById('due').focus({ preventScroll: true }); })),
+    list.length ? h('ul', { className: 'clients' }, list.slice(0, max).map((x) => h('li', {}, h('button', { onclick: () => details(x.client) },
+      h('span', { className: 'who' }, h('strong', {}, x.client.name), h('span', {}, [x.plan, x.start ? (x.plan ? running(x).toLowerCase() : running(x)) : x.row[columns.findIndex((c) => c.name === review.start)] || 'No start date'].filter(Boolean).join(', '))),
+      h('span', { className: 'when' }, right(x)))))) : h('p', { className: 'note' }, 'No policies here.'),
+    list.length > max && h('button', { className: 'quiet', onclick: () => { S.limit += 200; main(); } }, 'Show more'));
+}
+const saveReview = async () => { compute(); main(); await persist(); };
+function reviewColumns() {
+  const { columns, map, review } = S.data, names = columns.filter((_, i) => i !== map.id && i !== map.name).map((c) => c.name);
+  const pick = (key, label) => field(label, select('review-' + key, [['', 'None'], ...names.map((n) => [n, n])], review[key], (v) => { review[key] = v; saveReview(); }));
+  return h('div', { className: 'fields' }, pick('start', 'Policy start date column'), pick('plan', 'Plan type column'));
+}
+function reviewSettings() {
+  const { review } = S.data;
+  return h('section', { className: 'block' }, h('h2', {}, 'Policy reviews'),
+    field('A policy is due for review after', select('review-years', Array.from({ length: 30 }, (_, i) => [i + 1, plural(i + 1, 'year')]), review.years, (v) => { review.years = +v; saveReview(); })),
+    reviewColumns(),
+    field('Message to copy', h('textarea', { id: 'review-message', rows: '4', onchange: (e) => { review.message = e.target.value.trim() || MESSAGE; e.target.value = review.message; persist(); } }, review.message), '{name}, {plan} and {years} are filled in for each policy.'));
+}
+
 function details(c) {
   const { columns, map } = S.data;
   const said = h('p', { className: 'said', role: 'status' });
@@ -417,7 +473,13 @@ function details(c) {
   };
   const differs = (i) => i !== map.id && i !== map.name && valuesOf(c, i).length > 1;
   const born = c.p.ok && `${c.p.day} ${MONTHS[c.p.month - 1]} ${c.p.year}`;
-  dialog(c.name, h('div', {}, said,
+  let marked = false;
+  const mine = policies.filter((x) => x.client === c && x.start);
+  const reviewPart = (x, n) => h('section', { className: 'policy' }, h('h3', {}, x.plan || `Policy ${n + 1}`),
+    h('p', {}, `${running(x)}, since ${shortDate(x.start)}. ${x.days <= 0 && !x.mark ? 'Due for review.' : x.state === 'contacted' ? `Contacted on ${shortDate(new Date(x.mark.at))}.` : `Next review ${shortDate(x.due)}.`}`),
+    h('div', { className: 'mark-row' }, field('Status', select('mark-' + n, [['none', 'Not contacted'], ...Object.entries(STATUS)], x.mark?.status || 'none', (v) => { marked = true; setMark(x, v); })),
+      h('div', { className: 'message' }, h('span', {}, 'Message'), copyButton('Message', fillMessage(S.data.review.message, { name: nameFor(c), plan: x.plan, years: x.years })))));
+  const d = dialog(c.name, h('div', {}, said,
     c.p.ok && h('div', { className: 'birthday' }, h('b', {}, born),
       h('span', {}, c.next.days === 0 ? `Turns ${c.next.turns} today` : `Turns ${c.next.turns} on ${dateText(c.next.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} (${when(c.next.days).toLowerCase()})`)),
     c.problem && h('p', { className: 'warn' }, h('strong', {}, 'Check this ID: '), c.problem),
@@ -425,7 +487,9 @@ function details(c) {
       columns.map((col, i) => i !== map.name && !differs(i) && line(col.name, value(col, i, c.rows[0]), copyText(i, c.rows[0]))),
       c.p.ok && [line('Gender (from ID)', c.p.gender), line('Birthplace (from ID)', c.p.birthplace)]),
     c.rows.length > 1 && [h('p', { className: 'note' }, `Merged from ${c.rows.length} rows in your Excel file.${columns.some((_, i) => differs(i)) ? ' What differs is listed for each record.' : ' They are identical.'}`),
-      columns.some((_, i) => differs(i)) && c.rows.map((r, n) => h('section', {}, h('h3', {}, `Record ${n + 1}`), h('dl', { className: 'facts' }, columns.map((col, i) => differs(i) && line(col.name, value(col, i, r), copyText(i, r))))))]), 'client');
+      columns.some((_, i) => differs(i)) && c.rows.map((r, n) => h('section', {}, h('h3', {}, `Record ${n + 1}`), h('dl', { className: 'facts' }, columns.map((col, i) => differs(i) && line(col.name, value(col, i, r), copyText(i, r))))))],
+    mine.length > 0 && h('section', { className: 'policies' }, h('h2', {}, 'Policy review'), mine.map(reviewPart))), 'client');
+  d.addEventListener('close', () => { if (marked && S.data) main(); });
 }
 
 function settings() {
@@ -442,6 +506,7 @@ function settings() {
     block('Birthdays in your calendar', 'Make a calendar file so birthdays show in your calendar and its widget. It holds only given names, days and months.', h('button', { className: 'quiet', onclick: () => { S.view = 'calendar'; main(); scrollTo(0, 0); } }, 'Add birthdays to calendar')),
     h('section', { className: 'block' }, h('h2', {}, 'Automatic lock'), field('Lock when not used for', select('autolock', [[1, '1 minute'], [3, '3 minutes'], [10, '10 minutes'], [0, 'Never on this device']], S.autoLock, (v) => (v === '0' ? neverLock() : setAutoLock(+v)))),
       h('p', { className: 'note' }, S.autoLock === 0 ? 'Anyone who can open this unlocked device can open your client list. Tap Lock at the top to ask for the passphrase next time.' : 'It also locks one minute after you switch to another app. This choice applies to this device only.')),
+    S.data.review && reviewSettings(),
     themePicker(),
     block('Passphrase', 'After a change, save a new encrypted copy to Google Drive and delete the old copies there, because they still open with the old passphrase.', h('button', { className: 'quiet', onclick: changePassphrase }, 'Change passphrase')),
     block('Remove from this device', 'Erases the encrypted list from this device only.', h('button', { className: 'danger', onclick: eraseDialog }, 'Erase')));

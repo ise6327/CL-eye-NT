@@ -4655,6 +4655,88 @@ var THEMES = [
   T("graphite", "Graphite", 255, 0.014, 0.34, [0.84, 0.12, 225])
 ];
 
+// src/policy.js
+var MON = { jan: 1, feb: 2, mar: 3, mac: 3, apr: 4, may: 5, mei: 5, jun: 6, jul: 7, aug: 8, ogo: 8, ogos: 8, sep: 9, oct: 10, okt: 10, nov: 11, dec: 12, dis: 12 };
+function parseDate(text) {
+  const s = String(text ?? "").trim().replace(/\s+\d{1,2}:\d{2}(:\d{2})?.*$/, "");
+  let m, y, mo, d;
+  if (m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/)) [, y, mo, d] = m;
+  else if (m = s.match(/^(\d{1,2})[-/.\s](\d{1,2})[-/.\s](\d{4}|\d{2})$/)) [, d, mo, y] = m;
+  else if (m = s.match(/^(?:(\d{1,2})(?:st|nd|rd|th)?[-/.\s]+)?([a-z]{3,9})\.?[-/,\s]+(\d{4}|\d{2})$/i)) {
+    d = m[1] || 1;
+    mo = MON[m[2].toLowerCase()] || MON[m[2].slice(0, 3).toLowerCase()];
+    y = m[3];
+  } else return null;
+  y = +y;
+  mo = +mo;
+  d = +d;
+  if (y < 100) y += y > 69 ? 1900 : 2e3;
+  const date = new Date(y, mo - 1, d);
+  return y >= 1900 && y <= 2150 && date.getMonth() === mo - 1 && date.getDate() === d ? date : null;
+}
+function addYears(date, n) {
+  const y = date.getFullYear() + n, last = new Date(y, date.getMonth() + 1, 0).getDate();
+  return new Date(y, date.getMonth(), Math.min(date.getDate(), last));
+}
+function fullYears(from, to) {
+  const n = to.getFullYear() - from.getFullYear();
+  return addYears(from, n) > to ? n - 1 : n;
+}
+var STATUS = { contacted: "Contacted", upgraded: "Upgraded", declined: "Not interested" };
+var MESSAGE = "Hi {name}, your {plan} policy has now been running for {years} years. Would you like a short review to check that it still suits your needs?";
+var newReview = (columns, rows) => ({ ...guessColumns(columns, rows), years: 5, marks: {}, message: MESSAGE });
+function guessColumns(columns, rows) {
+  const share = (i2) => {
+    const filled = rows.filter((r) => r[i2]);
+    return filled.length ? filled.filter((r) => parseDate(r[i2])).length / filled.length : 0;
+  };
+  const dates = columns.map((c, i2) => i2).filter((i2) => share(i2) > 0.5 && !/birth|lahir|\bdob\b|expir|matur|tamat|\bend\b|luput/i.test(columns[i2].name));
+  const named = dates.find((i2) => /start|mula|commence|incept|effective|issue|kuat\s?kuasa|\bdoc\b|\brcd\b/i.test(columns[i2].name));
+  const start2 = named ?? (dates.length === 1 ? dates[0] : -1);
+  const plan = columns.findIndex((c, i2) => i2 !== start2 && /plan|pelan|product|produk|type|jenis|policy|polisi|\bpolis\b/i.test(c.name) && !/\bno\b|number|nombor|date|tarikh|status|premium|amount|sum/i.test(c.name) && new Set(rows.map((r) => r[i2].toLowerCase())).size <= 40);
+  return { start: columns[start2]?.name ?? "", plan: columns[plan]?.name ?? "" };
+}
+var planKey = (plan) => plan.trim().toLowerCase();
+var dayKey = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+function buildPolicies(clients2, columns, review, today2 = /* @__PURE__ */ new Date()) {
+  const col = (name) => name ? columns.findIndex((c) => c.name === name) : -1, s = col(review.start), p = col(review.plan), out = [];
+  if (s < 0) return out;
+  const now = new Date(today2.getFullYear(), today2.getMonth(), today2.getDate());
+  for (const client of clients2) {
+    const seen = /* @__PURE__ */ new Set();
+    for (const row of client.rows) {
+      const plan = p < 0 ? "" : row[p], start2 = parseDate(row[s]);
+      const key = [client.p.ok ? client.p.id : client.name.toLowerCase(), planKey(plan), start2 ? dayKey(start2) : row[s]].join("|");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const policy = { client, row, plan, start: start2, key, mark: review.marks[key]?.status === "none" ? void 0 : review.marks[key] };
+      out.push(policy);
+      if (!start2) {
+        policy.state = "unknown";
+        continue;
+      }
+      policy.limit = review.years;
+      policy.years = Math.max(0, fullYears(start2, now));
+      policy.due = addYears(start2, policy.limit);
+      const closed = policy.mark && policy.mark.status !== "contacted";
+      if (closed) {
+        const [y, m, d] = policy.mark.on.split("-").map(Number), again = addYears(new Date(y, m - 1, d), policy.limit);
+        if (again > policy.due) policy.due = again;
+      }
+      policy.days = Math.round((policy.due - now) / 864e5);
+      policy.state = policy.mark?.status === "contacted" ? "contacted" : closed && policy.days > 0 ? "closed" : policy.days <= 0 ? "due" : policy.days <= 90 ? "soon" : "later";
+    }
+  }
+  return out.sort((a, b) => (a.days ?? 1e9) - (b.days ?? 1e9) || a.client.name.localeCompare(b.client.name));
+}
+var markedOn = dayKey;
+function mergeMarks(a = {}, b = {}) {
+  const out = { ...a };
+  for (const [k, m] of Object.entries(b)) if (!out[k] || (m.at || 0) > (out[k].at || 0)) out[k] = m;
+  return out;
+}
+var fillMessage = (text, { name, plan, years }) => text.replace(/\{name\}/g, name).replace(/\{plan\} ?/g, plan ? plan + " " : "").replace(/\{years\} years/g, years === 1 ? "1 year" : `${years} years`).replace(/\{years\}/g, years);
+
 // src/sample.js
 function sampleData() {
   const first = "Aisyah Farid Mei Ling Kumar Nurul Hafiz Siti Wei Jie Priya Azman Kavitha Rahim Li Na Suresh Zainab Daniel Amira Jason Fatimah Arjun Salmah Ken Hui Min Ismail Deepa Rosnah Marcus Halim Anita".split(" ");
@@ -4670,7 +4752,7 @@ function sampleData() {
     let id = `${p22(yy)}${p22(d.getMonth() + 1)}${p22(d.getDate())}-${codes[i2 % 10]}-${5e3 + i2 * 37}`;
     if (i2 === 40) id = "881332-10-5512";
     if (i2 === 51) id = "";
-    rows.push([`${first[i2 % first.length]} ${last[i2 * 4 % 15]}`, id, `01${i2 % 9}-555 ${String(1e3 + i2 * 83).slice(0, 4)}`, `client${i2 + 1}@example.com`, plans[(i2 * 3 + (i2 >> 2)) % 4], cities[(i2 * 2 + (i2 >> 3)) % 5], `0000 ${1e3 + i2 * 61}`]);
+    rows.push([`${first[i2 % first.length]} ${last[i2 * 4 % 15]}`, id, `01${i2 % 9}-555 ${String(1e3 + i2 * 83).slice(0, 4)}`, `client${i2 + 1}@example.com`, plans[(i2 * 3 + (i2 >> 2)) % 4], cities[(i2 * 2 + (i2 >> 3)) % 5], `0000 ${1e3 + i2 * 61}`, `${1 + i2 * 13 % 28}/${1 + i2 * 5 % 12}/${now.getFullYear() - i2 * 7 % 11}`]);
   }
   for (const [i2, plan] of [[0, "Motor"], [3, "Life"]]) {
     const r = [...rows[i2]];
@@ -4681,7 +4763,7 @@ function sampleData() {
     source: "Sample clients",
     rows,
     map: { name: 0, id: 1, phone: 2 },
-    columns: ["Name", "IC number", "Phone", "Email", "Policy type", "City", "Bank account"].map((name, i2) => ({ name, mode: i2 === 1 || i2 === 6 ? "mask" : "show" }))
+    columns: ["Name", "IC number", "Phone", "Email", "Policy type", "City", "Bank account", "Start date"].map((name, i2) => ({ name, mode: i2 === 1 || i2 === 6 ? "mask" : "show" }))
   };
 }
 
@@ -4691,6 +4773,7 @@ var MONTHS = "January February March April May June July August September Octobe
 var app = document.getElementById("app");
 var S = { data: null, lock: null, sample: false, view: "dashboard", month: (/* @__PURE__ */ new Date()).getMonth(), filter: "all", q: "", sort: "name", by: "Gender", limit: 100, reminder: "day" };
 S.autoLock = null;
+var policies = [];
 var clients = [];
 var today = /* @__PURE__ */ new Date();
 function h(tag, props = {}, ...kids) {
@@ -4774,6 +4857,7 @@ async function lockNow() {
   if (!S.data || S.sample) return;
   S.data = S.lock = null;
   clients = [];
+  policies = [];
   app.replaceChildren();
   document.querySelectorAll("dialog").forEach((d) => d.remove());
   try {
@@ -4923,7 +5007,9 @@ function setupColumns(sheets, source) {
       const keep = a.columns.map((_, i2) => i2).filter((i2) => a.columns[i2].mode !== "drop");
       const data = {
         source,
+        listAt: Date.now(),
         calendar: previous?.calendar || {},
+        review: previous?.review,
         leftOut: a.columns.filter((c) => c.mode === "drop").map((c) => c.name),
         columns: keep.map((i2) => a.columns[i2]),
         rows: a.rows.map((r) => keep.map((i2) => r[i2])),
@@ -4992,20 +5078,33 @@ function unlockScreen(record, incoming) {
       const { data, lock } = await open(record, p.value);
       if (incoming) {
         const current = await loadRecord();
-        if (current && current.savedAt > record.savedAt && !form.dataset.sure) {
+        const mine = current && await open(current, p.value).then((x2) => x2.data, () => null);
+        const older = mine ? (mine.listAt || 0) > (data.listAt || 0) : current && current.savedAt > record.savedAt;
+        if (older && !form.dataset.sure) {
           form.dataset.sure = "1";
-          err2.textContent = `This copy is from ${dateText(new Date(record.savedAt))} and is older than the list already on this device. Tap Unlock again to use it anyway.`;
+          err2.textContent = `The client list in this copy is older than the one already on this device (copy saved ${dateText(new Date(record.savedAt))}). Tap Unlock again to use it anyway.`;
           go.disabled = false;
           go.textContent = "Unlock";
           return;
         }
         await storeRecord(record);
         navigator.storage?.persist?.();
+        if (mine) {
+          data.calendar = { ...mine.calendar, ...data.calendar };
+          const latest = current.savedAt > record.savedAt && mine.review || data.review || mine.review;
+          if (latest) data.review = { ...latest, marks: mergeMarks(mine.review?.marks, data.review?.marks) };
+        }
+        S.data = data;
+        S.lock = lock;
+        S.sample = false;
+        if (mine) await persist();
+        else S.savedAt = record.savedAt;
+      } else {
+        S.data = data;
+        S.lock = lock;
+        S.savedAt = record.savedAt;
+        S.sample = false;
       }
-      S.data = data;
-      S.lock = lock;
-      S.savedAt = record.savedAt;
-      S.sample = false;
       start();
     } catch {
       err2.textContent = "That passphrase did not unlock the list.";
@@ -5054,6 +5153,9 @@ async function persist() {
 function compute() {
   today = /* @__PURE__ */ new Date();
   clients = buildClients(S.data, today);
+  const { columns, rows } = S.data, review = S.data.review ||= newReview(columns, rows);
+  if (!columns.some((c) => c.name === review.start)) Object.assign(review, guessColumns(columns, rows));
+  policies = buildPolicies(clients, columns, review, today);
 }
 function start() {
   if (!S.sample) {
@@ -5081,10 +5183,10 @@ function main() {
       "div",
       { className: "wrap" },
       h("strong", {}, "Client birthdays"),
-      h("nav", { "aria-label": "Main" }, tab("dashboard", "Dashboard"), tab("clients", "Clients"), tab("settings", "Settings")),
+      h("nav", { "aria-label": "Main" }, tab("dashboard", "Dashboard"), tab("clients", "Clients"), tab("reviews", "Reviews"), tab("settings", "Settings")),
       !S.sample && h("button", { className: "lock", onclick: lockNow }, "Lock")
     )),
-    { dashboard, clients: clientList, settings, calendar: calendarScreen }[S.view]()
+    { dashboard, clients: clientList, reviews, settings, calendar: calendarScreen }[S.view]()
   );
 }
 var monthOf = (m) => {
@@ -5156,7 +5258,19 @@ function dashboard() {
       h(
         "div",
         { className: "stats" },
-        h("div", { className: "tiles" }, tile(clients.length, "Clients", go("all")), tile(soon, "Birthdays in the next 7 days", go("week")), tile(check, "IDs to check", go("check"))),
+        h(
+          "div",
+          { className: "tiles" },
+          tile(clients.length, "Clients", go("all")),
+          tile(soon, "Birthdays in the next 7 days", go("week")),
+          tile(check, "IDs to check", go("check")),
+          S.data.review.start && tile(policies.filter((x2) => x2.state === "due").length, "Policies to review", () => {
+            S.view = "reviews";
+            S.due = "due";
+            main();
+            scrollTo(0, 0);
+          })
+        ),
         ageChart(),
         breakdown()
       )
@@ -5262,6 +5376,88 @@ function clientList() {
     results
   );
 }
+var running = (x2) => x2.years < 1 ? "Running for less than a year" : `Running for ${plural(x2.years, "year")}`;
+var shortDate = (d) => dateText(d, { day: "numeric", month: "short", year: "numeric" });
+var nameFor = (c) => S.data.calendar?.[`${c.p.id} ${c.name}`]?.name ?? givenName(c.name).name;
+async function setMark(x2, status) {
+  const now = /* @__PURE__ */ new Date();
+  S.data.review.marks[x2.key] = { status, on: markedOn(now), at: +now };
+  compute();
+  try {
+    await persist();
+  } catch {
+    toast("This mark could not be saved on this device.");
+  }
+}
+function reviews() {
+  const { columns, review } = S.data;
+  if (!review.start) return h(
+    "main",
+    { className: "wrap page" },
+    h("h1", {}, "Policies to review"),
+    h("p", {}, "No policy start date column was recognised. If your list has one, choose it here."),
+    reviewColumns(),
+    h("p", { className: "note" }, "If it is missing from the list, add it to your Excel file or open the file again and do not leave that column out.")
+  );
+  const groups = [["due", "Due now"], ["soon", "Due in the next 90 days"], ["contacted", "Contacted"], ["closed", "Upgraded or not interested"], ["later", "Not due yet"], ["unknown", "Start date missing or unclear"]];
+  const count = (id) => policies.filter((x2) => x2.state === id).length;
+  if (!groups.some(([id]) => id === S.due)) S.due = "due";
+  const list = policies.filter((x2) => x2.state === S.due), max2 = S.limit;
+  const right = (x2) => x2.state === "due" ? x2.days === 0 ? "Due today" : `Due ${shortDate(x2.due)}` : x2.state === "soon" ? when(x2.days) : x2.mark ? `${STATUS[x2.mark.status]}` : x2.due ? shortDate(x2.due) : "";
+  return h(
+    "main",
+    { className: "wrap page" },
+    h("h1", {}, "Policies to review"),
+    h("p", {}, `Policies that have run for ${plural(review.years, "year")} or more. You can change the number of years in Settings.`),
+    field("Show", select("due", groups.map(([id, label]) => [id, `${label} (${count(id)})`]), S.due, (v) => {
+      S.due = v;
+      S.limit = 100;
+      main();
+      document.getElementById("due").focus({ preventScroll: true });
+    })),
+    list.length ? h("ul", { className: "clients" }, list.slice(0, max2).map((x2) => h("li", {}, h(
+      "button",
+      { onclick: () => details(x2.client) },
+      h("span", { className: "who" }, h("strong", {}, x2.client.name), h("span", {}, [x2.plan, x2.start ? x2.plan ? running(x2).toLowerCase() : running(x2) : x2.row[columns.findIndex((c) => c.name === review.start)] || "No start date"].filter(Boolean).join(", "))),
+      h("span", { className: "when" }, right(x2))
+    )))) : h("p", { className: "note" }, "No policies here."),
+    list.length > max2 && h("button", { className: "quiet", onclick: () => {
+      S.limit += 200;
+      main();
+    } }, "Show more")
+  );
+}
+var saveReview = async () => {
+  compute();
+  main();
+  await persist();
+};
+function reviewColumns() {
+  const { columns, map, review } = S.data, names = columns.filter((_, i2) => i2 !== map.id && i2 !== map.name).map((c) => c.name);
+  const pick = (key, label) => field(label, select("review-" + key, [["", "None"], ...names.map((n) => [n, n])], review[key], (v) => {
+    review[key] = v;
+    saveReview();
+  }));
+  return h("div", { className: "fields" }, pick("start", "Policy start date column"), pick("plan", "Plan type column"));
+}
+function reviewSettings() {
+  const { review } = S.data;
+  return h(
+    "section",
+    { className: "block" },
+    h("h2", {}, "Policy reviews"),
+    field("A policy is due for review after", select("review-years", Array.from({ length: 30 }, (_, i2) => [i2 + 1, plural(i2 + 1, "year")]), review.years, (v) => {
+      review.years = +v;
+      saveReview();
+    })),
+    reviewColumns(),
+    field("Message to copy", h("textarea", { id: "review-message", rows: "4", onchange: (e) => {
+      review.message = e.target.value.trim() || MESSAGE;
+      e.target.value = review.message;
+      persist();
+    } }, review.message), "{name}, {plan} and {years} are filled in for each policy.")
+  );
+}
 function details(c) {
   const { columns, map } = S.data;
   const said = h("p", { className: "said", role: "status" });
@@ -5307,7 +5503,24 @@ function details(c) {
   };
   const differs = (i2) => i2 !== map.id && i2 !== map.name && valuesOf(c, i2).length > 1;
   const born = c.p.ok && `${c.p.day} ${MONTHS[c.p.month - 1]} ${c.p.year}`;
-  dialog(c.name, h(
+  let marked = false;
+  const mine = policies.filter((x2) => x2.client === c && x2.start);
+  const reviewPart = (x2, n) => h(
+    "section",
+    { className: "policy" },
+    h("h3", {}, x2.plan || `Policy ${n + 1}`),
+    h("p", {}, `${running(x2)}, since ${shortDate(x2.start)}. ${x2.days <= 0 && !x2.mark ? "Due for review." : x2.state === "contacted" ? `Contacted on ${shortDate(new Date(x2.mark.at))}.` : `Next review ${shortDate(x2.due)}.`}`),
+    h(
+      "div",
+      { className: "mark-row" },
+      field("Status", select("mark-" + n, [["none", "Not contacted"], ...Object.entries(STATUS)], x2.mark?.status || "none", (v) => {
+        marked = true;
+        setMark(x2, v);
+      })),
+      h("div", { className: "message" }, h("span", {}, "Message"), copyButton("Message", fillMessage(S.data.review.message, { name: nameFor(c), plan: x2.plan, years: x2.years })))
+    )
+  );
+  const d = dialog(c.name, h(
     "div",
     {},
     said,
@@ -5329,8 +5542,12 @@ function details(c) {
     c.rows.length > 1 && [
       h("p", { className: "note" }, `Merged from ${c.rows.length} rows in your Excel file.${columns.some((_, i2) => differs(i2)) ? " What differs is listed for each record." : " They are identical."}`),
       columns.some((_, i2) => differs(i2)) && c.rows.map((r, n) => h("section", {}, h("h3", {}, `Record ${n + 1}`), h("dl", { className: "facts" }, columns.map((col, i2) => differs(i2) && line(col.name, value(col, i2, r), copyText(i2, r))))))
-    ]
+    ],
+    mine.length > 0 && h("section", { className: "policies" }, h("h2", {}, "Policy review"), mine.map(reviewPart))
   ), "client");
+  d.addEventListener("close", () => {
+    if (marked && S.data) main();
+  });
 }
 function settings() {
   const err2 = errorBox();
@@ -5374,6 +5591,7 @@ function settings() {
       field("Lock when not used for", select("autolock", [[1, "1 minute"], [3, "3 minutes"], [10, "10 minutes"], [0, "Never on this device"]], S.autoLock, (v) => v === "0" ? neverLock() : setAutoLock(+v))),
       h("p", { className: "note" }, S.autoLock === 0 ? "Anyone who can open this unlocked device can open your client list. Tap Lock at the top to ask for the passphrase next time." : "It also locks one minute after you switch to another app. This choice applies to this device only.")
     ),
+    S.data.review && reviewSettings(),
     themePicker(),
     block("Passphrase", "After a change, save a new encrypted copy to Google Drive and delete the old copies there, because they still open with the old passphrase.", h("button", { className: "quiet", onclick: changePassphrase }, "Change passphrase")),
     block("Remove from this device", "Erases the encrypted list from this device only.", h("button", { className: "danger", onclick: eraseDialog }, "Erase"))

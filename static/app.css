@@ -11,7 +11,7 @@ h1,h2,.day,.tile b,.birthday b,.bar strong{font-family:"Red Hat Display",system-
 h1{font-size:clamp(30px,6vw,46px);font-weight:800;letter-spacing:-.02em;text-wrap:balance}
 h2{font-size:21px;font-weight:800}
 p{margin:0;max-width:65ch}
-button,select,input{font:inherit;color:inherit}
+button,select,input,textarea{font:inherit;color:inherit}
 button{cursor:pointer;min-height:44px;border:0;background:none;border-radius:10px;touch-action:manipulation}
 :focus-visible{outline:3px solid var(--candle);outline-offset:2px;box-shadow:0 0 0 2px var(--ink)}
 .primary,.quiet,.danger{padding:10px 18px;font-weight:600}
@@ -21,7 +21,7 @@ button{cursor:pointer;min-height:44px;border:0;background:none;border-radius:10p
 .note,.field small{color:var(--dim);font-size:15px}
 .error:empty{display:none}.error{color:var(--bad);font-weight:600}
 .field{display:grid;gap:5px;font-weight:600}.field small{font-weight:400}
-input,select{width:100%;min-height:46px;padding:9px 12px;border:1.5px solid var(--line);border-radius:10px;background:var(--bg);font-weight:400}
+input,select,textarea{width:100%;min-height:46px;padding:9px 12px;border:1.5px solid var(--line);border-radius:10px;background:var(--bg);font-weight:400}
 .offscreen{position:absolute;left:-9999px;width:1px}
 .wrap{width:100%;max-width:1160px;margin-inline:auto;padding-inline:max(18px,env(safe-area-inset-left)) max(18px,env(safe-area-inset-right))}
 
@@ -71,7 +71,7 @@ li>button{width:100%;display:flex;align-items:center;gap:14px;padding:11px 8px;t
 .when{flex:none}
 .past .day{color:var(--dim)}
 .today>button{background:var(--today)}.today .when{color:var(--ink);font-weight:700}
-.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 18px}
 .tile{display:grid;gap:5px;align-content:start;text-align:left;padding:6px;margin:-6px}
 .tile b{font-size:38px;font-weight:800}.tile span{color:var(--dim);font-size:15px;line-height:1.3}
 .bars{margin:0;display:grid;gap:9px}
@@ -91,7 +91,7 @@ dialog::backdrop{background:#1b0d15b3}
 .sheet header{display:flex;justify-content:space-between;align-items:start;gap:14px;margin-bottom:16px}
 .sheet h2{font-size:26px;overflow-wrap:anywhere;padding-top:6px}
 .sheet>div{display:grid;gap:16px}.sheet form{display:grid;gap:14px}
-@media(max-width:600px){dialog{width:100%;margin:auto 0 0;border-radius:20px 20px 0 0}.bar strong{width:100%;margin-top:12px}.bar nav{flex:1;margin-left:-13px}.months button{font-size:13px}}
+@media(max-width:600px){dialog{width:100%;margin:auto 0 0;border-radius:20px 20px 0 0}.bar strong{flex:1}.bar .wrap{padding-top:8px}.bar nav{order:3;width:100%;margin-left:-10px}.bar nav button{padding:0 10px}.months button{font-size:13px}}
 .birthday{background:var(--field);color:var(--on);border-radius:14px;padding:16px 18px;display:grid;gap:5px}
 .birthday b{font-size:26px;font-weight:800}
 .warn{background:var(--today);border-radius:10px;padding:10px 14px}
@@ -118,3 +118,7 @@ h3{font:700 17px/1.2 "Red Hat Display",system-ui,sans-serif;margin:0 0 8px}
 .copy.done i::after{width:9px;height:16px;right:5px;bottom:4px;border-width:0 3px 3px 0;border-radius:0;transform:rotate(45deg)}
 .said{position:fixed;bottom:max(20px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:88vw;z-index:1;background:var(--ink);color:var(--bg);padding:12px 20px;border-radius:12px;font-weight:600}
 .said:empty{display:none}
+.policies{display:grid;gap:18px;border-top:1px solid var(--line);padding-top:16px}
+.policy{display:grid;gap:8px}.policy h3{margin:0}
+.mark-row{display:flex;align-items:end;gap:14px}.mark-row .field{flex:1}
+.message{display:flex;align-items:center;font-weight:600}
