@@ -4,6 +4,7 @@ import { readSheets, analyse, FileProblem } from './sheet.js';
 import * as vault from './vault.js';
 import { givenName } from './names.js';
 import { toIcs } from './calendar.js';
+import { THEMES } from './themes.js';
 import { sampleData } from './sample.js';
 
 const DEMO = __DEMO__; // true only in the sample-data preview build
@@ -47,6 +48,29 @@ function toast(text) {
   const t = h('div', { className: 'toast', role: 'status' }, text);
   document.body.append(t);
   setTimeout(() => t.remove(), 5000);
+}
+
+// ---------- color theme ----------
+const root = document.documentElement;
+const paintFrame = () => document.querySelector('meta[name=theme-color]')?.setAttribute('content', getComputedStyle(root).getPropertyValue('--field').trim());
+function setTheme(id) {
+  root.dataset.color = id;
+  try { localStorage.setItem('color', id); } catch { /* the choice lasts until the app closes */ }
+  paintFrame();
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paintFrame);
+function themePicker() {
+  const pick = (i) => { setTheme(THEMES[i].id); buttons.forEach((b, n) => { b.setAttribute('aria-checked', n === i); b.tabIndex = n === i ? 0 : -1; }); };
+  const current = Math.max(0, THEMES.findIndex((t) => t.id === root.dataset.color));
+  const buttons = THEMES.map((t, i) => h('button', { role: 'radio', 'data-color': t.id, 'aria-checked': String(i === current), tabindex: i === current ? '0' : '-1', onclick: () => pick(i), onkeydown: (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = (i + step + THEMES.length) % THEMES.length;
+    pick(next); buttons[next].focus();
+  } }, h('span', { className: 'look', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), t.name));
+  return h('section', { className: 'block' }, h('h2', {}, 'Color theme'), h('div', { className: 'themes', role: 'radiogroup', 'aria-label': 'Color theme' }, buttons),
+    h('p', { className: 'note' }, 'Light or dark follows your device. Each device keeps its own theme.'));
 }
 
 // ---------- locking ----------
@@ -391,7 +415,7 @@ function settings() {
   const block = (title, text, ...actions) => h('section', { className: 'block' }, h('h2', {}, title), h('p', {}, text), h('div', { className: 'actions' }, actions));
   if (S.sample) return h('main', { className: 'wrap page' }, h('h1', {}, 'Settings'),
     block('Sample mode', DEMO ? 'This preview only holds made-up clients and cannot open files. The installed app has the settings for replacing the client list, saving an encrypted copy to Google Drive, changing the passphrase and automatic locking.' : 'Leave the sample to open your own client list.',
-      !DEMO && h('button', { className: 'primary', onclick: () => { S.sample = false; S.data = null; boot(); } }, 'Leave the sample')));
+      !DEMO && h('button', { className: 'primary', onclick: () => { S.sample = false; S.data = null; boot(); } }, 'Leave the sample')), themePicker());
   return h('main', { className: 'wrap page' }, h('h1', {}, 'Settings'),
     block('Encrypted copy in Google Drive', `This list was saved ${dateText(new Date(S.savedAt || Date.now()))}. Save the encrypted copy to your Google Drive, then open it from Drive on your other device with the same passphrase.`,
       h('button', { className: 'primary', onclick: shareCopy }, 'Save encrypted copy'), fileButton('Open copy from Drive', (f) => openFile(f, err), 'quiet')),
@@ -400,6 +424,7 @@ function settings() {
     block('Birthdays in your calendar', 'Make a calendar file so birthdays show in your calendar and its widget. It holds only given names, days and months.', h('button', { className: 'quiet', onclick: () => { S.view = 'calendar'; main(); scrollTo(0, 0); } }, 'Add birthdays to calendar')),
     h('section', { className: 'block' }, h('h2', {}, 'Automatic lock'), field('Lock when not used for', select('autolock', [[1, '1 minute'], [3, '3 minutes'], [10, '10 minutes'], [0, 'Never on this device']], S.autoLock, (v) => (v === '0' ? neverLock() : setAutoLock(+v)))),
       h('p', { className: 'note' }, S.autoLock === 0 ? 'Anyone who can open this unlocked device can open your client list. Tap Lock at the top to ask for the passphrase next time.' : 'It also locks one minute after you switch to another app. This choice applies to this device only.')),
+    themePicker(),
     block('Passphrase', 'After a change, save a new encrypted copy to Google Drive and delete the old copies there, because they still open with the old passphrase.', h('button', { className: 'quiet', onclick: changePassphrase }, 'Change passphrase')),
     block('Remove from this device', 'Erases the encrypted list from this device only.', h('button', { className: 'danger', onclick: eraseDialog }, 'Erase')));
 }
@@ -491,4 +516,5 @@ async function boot() {
   unlockScreen(record);
 }
 if (!DEMO && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+paintFrame();
 boot();

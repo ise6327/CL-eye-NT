@@ -4640,6 +4640,21 @@ function toIcs(people, reminder = "day", now = /* @__PURE__ */ new Date()) {
   return [...lines, "END:VCALENDAR", ""].map(fold).join("\r\n");
 }
 
+// src/themes.js
+var T = (id, name, h2, c, field2, accent) => ({ id, name, h: h2, c, field: field2, accent });
+var THEMES = [
+  T("berry", "Berry", 355, 0.142, 0.4, [0.86, 0.165, 86]),
+  T("ocean", "Ocean", 250, 0.115, 0.42, [0.86, 0.165, 86]),
+  T("indigo", "Indigo", 277, 0.145, 0.36, [0.84, 0.13, 65]),
+  T("violet", "Violet", 303, 0.155, 0.4, [0.87, 0.16, 95]),
+  T("teal", "Teal", 200, 0.07, 0.41, [0.85, 0.13, 75]),
+  T("forest", "Forest", 152, 0.085, 0.4, [0.88, 0.165, 98]),
+  T("olive", "Olive", 118, 0.075, 0.41, [0.84, 0.13, 65]),
+  T("terracotta", "Terracotta", 42, 0.12, 0.43, [0.88, 0.14, 92]),
+  T("crimson", "Crimson", 22, 0.15, 0.4, [0.87, 0.15, 86]),
+  T("graphite", "Graphite", 255, 0.014, 0.34, [0.84, 0.12, 225])
+];
+
 // src/sample.js
 function sampleData() {
   const first = "Aisyah Farid Mei Ling Kumar Nurul Hafiz Siti Wei Jie Priya Azman Kavitha Rahim Li Na Suresh Zainab Daniel Amira Jason Fatimah Arjun Salmah Ken Hui Min Ismail Deepa Rosnah Marcus Halim Anita".split(" ");
@@ -4715,6 +4730,42 @@ function toast(text) {
   const t = h("div", { className: "toast", role: "status" }, text);
   document.body.append(t);
   setTimeout(() => t.remove(), 5e3);
+}
+var root = document.documentElement;
+var paintFrame = () => document.querySelector("meta[name=theme-color]")?.setAttribute("content", getComputedStyle(root).getPropertyValue("--field").trim());
+function setTheme(id) {
+  root.dataset.color = id;
+  try {
+    localStorage.setItem("color", id);
+  } catch {
+  }
+  paintFrame();
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", paintFrame);
+function themePicker() {
+  const pick = (i2) => {
+    setTheme(THEMES[i2].id);
+    buttons.forEach((b, n) => {
+      b.setAttribute("aria-checked", n === i2);
+      b.tabIndex = n === i2 ? 0 : -1;
+    });
+  };
+  const current = Math.max(0, THEMES.findIndex((t) => t.id === root.dataset.color));
+  const buttons = THEMES.map((t, i2) => h("button", { role: "radio", "data-color": t.id, "aria-checked": String(i2 === current), tabindex: i2 === current ? "0" : "-1", onclick: () => pick(i2), onkeydown: (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = (i2 + step + THEMES.length) % THEMES.length;
+    pick(next);
+    buttons[next].focus();
+  } }, h("span", { className: "look", "aria-hidden": "true" }, h("i"), h("i"), h("i")), t.name));
+  return h(
+    "section",
+    { className: "block" },
+    h("h2", {}, "Color theme"),
+    h("div", { className: "themes", role: "radiogroup", "aria-label": "Color theme" }, buttons),
+    h("p", { className: "note" }, "Light or dark follows your device. Each device keeps its own theme.")
+  );
 }
 var idle;
 var hiddenAt = 0;
@@ -5270,7 +5321,8 @@ function settings() {
         S.data = null;
         boot();
       } }, "Leave the sample")
-    )
+    ),
+    themePicker()
   );
   return h(
     "main",
@@ -5296,6 +5348,7 @@ function settings() {
       field("Lock when not used for", select("autolock", [[1, "1 minute"], [3, "3 minutes"], [10, "10 minutes"], [0, "Never on this device"]], S.autoLock, (v) => v === "0" ? neverLock() : setAutoLock(+v))),
       h("p", { className: "note" }, S.autoLock === 0 ? "Anyone who can open this unlocked device can open your client list. Tap Lock at the top to ask for the passphrase next time." : "It also locks one minute after you switch to another app. This choice applies to this device only.")
     ),
+    themePicker(),
     block("Passphrase", "After a change, save a new encrypted copy to Google Drive and delete the old copies there, because they still open with the old passphrase.", h("button", { className: "quiet", onclick: changePassphrase }, "Change passphrase")),
     block("Remove from this device", "Erases the encrypted list from this device only.", h("button", { className: "danger", onclick: eraseDialog }, "Erase"))
   );
@@ -5443,4 +5496,5 @@ async function boot() {
   unlockScreen(record);
 }
 if (!DEMO && "serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+paintFrame();
 boot();
