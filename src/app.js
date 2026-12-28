@@ -381,7 +381,20 @@ function clientList() {
 
 function details(c) {
   const { columns, map } = S.data;
-  const line = (k, v) => h('div', {}, h('dt', {}, k), h('dd', {}, v));
+  const said = h('p', { className: 'said', role: 'status' });
+  const copyButton = (label, text) => {
+    const b = h('button', { className: 'copy', 'aria-label': `Copy ${label}`, title: `Copy ${label}`, onclick: async () => {
+      try { await navigator.clipboard.writeText(text); } catch { said.textContent = 'This browser blocked copying. Press and hold the text to copy it.'; return; }
+      said.textContent = `${label} copied`;
+      b.classList.add('done');
+      clearTimeout(b.timer);
+      b.timer = setTimeout(() => b.classList.remove('done'), 2000);
+      clearTimeout(said.timer);
+      said.timer = setTimeout(() => { said.textContent = ''; }, 2000);
+    } }, h('i', { 'aria-hidden': 'true' }));
+    return b;
+  };
+  const line = (k, v, copy) => h('div', {}, h('dt', {}, k), h('dd', {}, v), copy && copyButton(k, copy));
   const covered = (value) => {
     const text = h('span', {}, '••••••••'), b = h('button', { className: 'quiet small', onclick: () => {
       const open = b.textContent === 'Hide';
@@ -389,25 +402,30 @@ function details(c) {
     } }, 'Show');
     return h('span', { className: 'covered' }, text, b);
   };
+  const phone = (v) => (/^[13-9]\d{7,9}$/.test(v) ? '0' + v : v); // Excel drops the leading zero
+  // IDs are copied as 12 digits with no dashes, which is what most forms accept.
+  const copyText = (i, row) => (i === map.id && c.p.ok ? c.p.id : i === map.phone ? phone(row[i]) : row[i]);
   const value = (col, i, row) => {
     let v = row[i];
     if (!v) return h('span', { className: 'note' }, 'Blank');
     if (i === map.id && c.p.ok) v = formatId(c.p.id);
     if (i === map.phone) {
-      if (/^[13-9]\d{7,9}$/.test(v)) v = '0' + v; // Excel drops the leading zero
+      v = phone(v);
       if (col.mode === 'show') return h('a', { href: 'tel:' + v.replace(/[^\d+]/g, '') }, v);
     }
     return col.mode === 'mask' ? covered(v) : v;
   };
   const differs = (i) => i !== map.id && i !== map.name && valuesOf(c, i).length > 1;
-  dialog(c.name, h('div', {},
-    c.p.ok && h('div', { className: 'birthday' }, h('b', {}, `${c.p.day} ${MONTHS[c.p.month - 1]} ${c.p.year}`),
+  const born = c.p.ok && `${c.p.day} ${MONTHS[c.p.month - 1]} ${c.p.year}`;
+  dialog(c.name, h('div', {}, said,
+    c.p.ok && h('div', { className: 'birthday' }, h('b', {}, born),
       h('span', {}, c.next.days === 0 ? `Turns ${c.next.turns} today` : `Turns ${c.next.turns} on ${dateText(c.next.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} (${when(c.next.days).toLowerCase()})`)),
     c.problem && h('p', { className: 'warn' }, h('strong', {}, 'Check this ID: '), c.problem),
-    h('dl', { className: 'facts' }, columns.map((col, i) => i !== map.name && !differs(i) && line(col.name, value(col, i, c.rows[0]))),
+    h('dl', { className: 'facts' }, line(columns[map.name].name, c.name, c.name), born && line('Date of birth (from ID)', born, born),
+      columns.map((col, i) => i !== map.name && !differs(i) && line(col.name, value(col, i, c.rows[0]), copyText(i, c.rows[0]))),
       c.p.ok && [line('Gender (from ID)', c.p.gender), line('Birthplace (from ID)', c.p.birthplace)]),
     c.rows.length > 1 && [h('p', { className: 'note' }, `Merged from ${c.rows.length} rows in your Excel file.${columns.some((_, i) => differs(i)) ? ' What differs is listed for each record.' : ' They are identical.'}`),
-      columns.some((_, i) => differs(i)) && c.rows.map((r, n) => h('section', {}, h('h3', {}, `Record ${n + 1}`), h('dl', { className: 'facts' }, columns.map((col, i) => differs(i) && line(col.name, value(col, i, r))))))]), 'client');
+      columns.some((_, i) => differs(i)) && c.rows.map((r, n) => h('section', {}, h('h3', {}, `Record ${n + 1}`), h('dl', { className: 'facts' }, columns.map((col, i) => differs(i) && line(col.name, value(col, i, r), copyText(i, r))))))]), 'client');
 }
 
 function settings() {

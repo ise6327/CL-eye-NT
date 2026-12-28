@@ -5264,7 +5264,27 @@ function clientList() {
 }
 function details(c) {
   const { columns, map } = S.data;
-  const line = (k, v) => h("div", {}, h("dt", {}, k), h("dd", {}, v));
+  const said = h("p", { className: "said", role: "status" });
+  const copyButton = (label, text) => {
+    const b = h("button", { className: "copy", "aria-label": `Copy ${label}`, title: `Copy ${label}`, onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        said.textContent = "This browser blocked copying. Press and hold the text to copy it.";
+        return;
+      }
+      said.textContent = `${label} copied`;
+      b.classList.add("done");
+      clearTimeout(b.timer);
+      b.timer = setTimeout(() => b.classList.remove("done"), 2e3);
+      clearTimeout(said.timer);
+      said.timer = setTimeout(() => {
+        said.textContent = "";
+      }, 2e3);
+    } }, h("i", { "aria-hidden": "true" }));
+    return b;
+  };
+  const line = (k, v, copy) => h("div", {}, h("dt", {}, k), h("dd", {}, v), copy && copyButton(k, copy));
   const covered = (value2) => {
     const text = h("span", {}, "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"), b = h("button", { className: "quiet small", onclick: () => {
       const open2 = b.textContent === "Hide";
@@ -5273,36 +5293,42 @@ function details(c) {
     } }, "Show");
     return h("span", { className: "covered" }, text, b);
   };
+  const phone = (v) => /^[13-9]\d{7,9}$/.test(v) ? "0" + v : v;
+  const copyText = (i2, row) => i2 === map.id && c.p.ok ? c.p.id : i2 === map.phone ? phone(row[i2]) : row[i2];
   const value = (col, i2, row) => {
     let v = row[i2];
     if (!v) return h("span", { className: "note" }, "Blank");
     if (i2 === map.id && c.p.ok) v = formatId(c.p.id);
     if (i2 === map.phone) {
-      if (/^[13-9]\d{7,9}$/.test(v)) v = "0" + v;
+      v = phone(v);
       if (col.mode === "show") return h("a", { href: "tel:" + v.replace(/[^\d+]/g, "") }, v);
     }
     return col.mode === "mask" ? covered(v) : v;
   };
   const differs = (i2) => i2 !== map.id && i2 !== map.name && valuesOf(c, i2).length > 1;
+  const born = c.p.ok && `${c.p.day} ${MONTHS[c.p.month - 1]} ${c.p.year}`;
   dialog(c.name, h(
     "div",
     {},
+    said,
     c.p.ok && h(
       "div",
       { className: "birthday" },
-      h("b", {}, `${c.p.day} ${MONTHS[c.p.month - 1]} ${c.p.year}`),
+      h("b", {}, born),
       h("span", {}, c.next.days === 0 ? `Turns ${c.next.turns} today` : `Turns ${c.next.turns} on ${dateText(c.next.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })} (${when(c.next.days).toLowerCase()})`)
     ),
     c.problem && h("p", { className: "warn" }, h("strong", {}, "Check this ID: "), c.problem),
     h(
       "dl",
       { className: "facts" },
-      columns.map((col, i2) => i2 !== map.name && !differs(i2) && line(col.name, value(col, i2, c.rows[0]))),
+      line(columns[map.name].name, c.name, c.name),
+      born && line("Date of birth (from ID)", born, born),
+      columns.map((col, i2) => i2 !== map.name && !differs(i2) && line(col.name, value(col, i2, c.rows[0]), copyText(i2, c.rows[0]))),
       c.p.ok && [line("Gender (from ID)", c.p.gender), line("Birthplace (from ID)", c.p.birthplace)]
     ),
     c.rows.length > 1 && [
       h("p", { className: "note" }, `Merged from ${c.rows.length} rows in your Excel file.${columns.some((_, i2) => differs(i2)) ? " What differs is listed for each record." : " They are identical."}`),
-      columns.some((_, i2) => differs(i2)) && c.rows.map((r, n) => h("section", {}, h("h3", {}, `Record ${n + 1}`), h("dl", { className: "facts" }, columns.map((col, i2) => differs(i2) && line(col.name, value(col, i2, r))))))
+      columns.some((_, i2) => differs(i2)) && c.rows.map((r, n) => h("section", {}, h("h3", {}, `Record ${n + 1}`), h("dl", { className: "facts" }, columns.map((col, i2) => differs(i2) && line(col.name, value(col, i2, r), copyText(i2, r))))))
     ]
   ), "client");
 }
