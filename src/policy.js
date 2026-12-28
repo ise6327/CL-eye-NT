@@ -26,7 +26,7 @@ export function fullYears(from, to) {
 
 export const STATUS = { contacted: 'Contacted', upgraded: 'Upgraded', declined: 'Not interested' };
 export const MESSAGE = 'Hi {name}, your {plan} policy has now been running for {years} years. Would you like a short review to check that it still suits your needs?';
-export const newReview = (columns, rows) => ({ ...guessColumns(columns, rows), years: 5, marks: {}, message: MESSAGE });
+export const newReview = (columns, rows) => ({ ...guessColumns(columns, rows), years: 1, v: 2, marks: {}, message: MESSAGE });
 
 // Finds the start date and plan type columns. Columns are kept by heading, so they survive a new Excel file.
 export function guessColumns(columns, rows) {

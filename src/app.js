@@ -280,6 +280,7 @@ function compute() {
   today = new Date();
   clients = buildClients(S.data, today);
   const { columns, rows } = S.data, review = S.data.review ||= newReview(columns, rows);
+  if (!review.v) { if (review.years === 5) review.years = 1; review.v = 2; } // the first version started at 5 years
   if (!columns.some((c) => c.name === review.start)) Object.assign(review, guessColumns(columns, rows)); // a new Excel file can have other headings
   policies = buildPolicies(clients, columns, review, today);
 }
@@ -409,12 +410,17 @@ function reviews() {
     h('p', {}, 'No policy start date column was recognised. If your list has one, choose it here.'), reviewColumns(),
     h('p', { className: 'note' }, 'If it is missing from the list, add it to your Excel file or open the file again and do not leave that column out.'));
   const groups = [['due', 'Due now'], ['soon', 'Due in the next 90 days'], ['contacted', 'Contacted'], ['closed', 'Upgraded or not interested'], ['later', 'Not due yet'], ['unknown', 'Start date missing or unclear']];
+  const step = (by, sign, label) => {
+    const years = review.years + by, id = by > 0 ? 'years-more' : 'years-less';
+    return h('button', { id, className: 'quiet', 'aria-label': label, disabled: years < 1 || years > 30, onclick: () => { review.years = years; saveReview(); document.getElementById(id).focus({ preventScroll: true }); } }, sign);
+  };
   const count = (id) => policies.filter((x) => x.state === id).length;
   if (!groups.some(([id]) => id === S.due)) S.due = 'due';
   const list = policies.filter((x) => x.state === S.due), max = S.limit;
   const right = (x) => (x.state === 'due' ? (x.days === 0 ? 'Due today' : `Due ${shortDate(x.due)}`) : x.state === 'soon' ? when(x.days) : x.mark ? `${STATUS[x.mark.status]}` : x.due ? shortDate(x.due) : '');
   return h('main', { className: 'wrap page' }, h('h1', {}, 'Policies to review'),
-    h('p', {}, `Policies that have run for ${plural(review.years, 'year')} or more. You can change the number of years in Settings.`),
+    h('div', { className: 'stepper', role: 'group', 'aria-label': 'Years before a review' }, h('span', {}, 'Running for at least'),
+      step(-1, '−', 'One year less'), h('output', { 'aria-live': 'polite' }, plural(review.years, 'year')), step(1, '+', 'One year more')),
     field('Show', select('due', groups.map(([id, label]) => [id, `${label} (${count(id)})`]), S.due, (v) => { S.due = v; S.limit = 100; main(); document.getElementById('due').focus({ preventScroll: true }); })),
     list.length ? h('ul', { className: 'clients' }, list.slice(0, max).map((x) => h('li', {}, h('button', { onclick: () => details(x.client) },
       h('span', { className: 'who' }, h('strong', {}, x.client.name), h('span', {}, [x.plan, x.start ? (x.plan ? running(x).toLowerCase() : running(x)) : x.row[columns.findIndex((c) => c.name === review.start)] || 'No start date'].filter(Boolean).join(', '))),

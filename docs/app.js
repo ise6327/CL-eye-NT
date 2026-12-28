@@ -4684,7 +4684,7 @@ function fullYears(from, to) {
 }
 var STATUS = { contacted: "Contacted", upgraded: "Upgraded", declined: "Not interested" };
 var MESSAGE = "Hi {name}, your {plan} policy has now been running for {years} years. Would you like a short review to check that it still suits your needs?";
-var newReview = (columns, rows) => ({ ...guessColumns(columns, rows), years: 5, marks: {}, message: MESSAGE });
+var newReview = (columns, rows) => ({ ...guessColumns(columns, rows), years: 1, v: 2, marks: {}, message: MESSAGE });
 function guessColumns(columns, rows) {
   const share = (i2) => {
     const filled = rows.filter((r) => r[i2]);
@@ -5154,6 +5154,10 @@ function compute() {
   today = /* @__PURE__ */ new Date();
   clients = buildClients(S.data, today);
   const { columns, rows } = S.data, review = S.data.review ||= newReview(columns, rows);
+  if (!review.v) {
+    if (review.years === 5) review.years = 1;
+    review.v = 2;
+  }
   if (!columns.some((c) => c.name === review.start)) Object.assign(review, guessColumns(columns, rows));
   policies = buildPolicies(clients, columns, review, today);
 }
@@ -5400,6 +5404,14 @@ function reviews() {
     h("p", { className: "note" }, "If it is missing from the list, add it to your Excel file or open the file again and do not leave that column out.")
   );
   const groups = [["due", "Due now"], ["soon", "Due in the next 90 days"], ["contacted", "Contacted"], ["closed", "Upgraded or not interested"], ["later", "Not due yet"], ["unknown", "Start date missing or unclear"]];
+  const step = (by, sign, label) => {
+    const years = review.years + by, id = by > 0 ? "years-more" : "years-less";
+    return h("button", { id, className: "quiet", "aria-label": label, disabled: years < 1 || years > 30, onclick: () => {
+      review.years = years;
+      saveReview();
+      document.getElementById(id).focus({ preventScroll: true });
+    } }, sign);
+  };
   const count = (id) => policies.filter((x2) => x2.state === id).length;
   if (!groups.some(([id]) => id === S.due)) S.due = "due";
   const list = policies.filter((x2) => x2.state === S.due), max2 = S.limit;
@@ -5408,7 +5420,14 @@ function reviews() {
     "main",
     { className: "wrap page" },
     h("h1", {}, "Policies to review"),
-    h("p", {}, `Policies that have run for ${plural(review.years, "year")} or more. You can change the number of years in Settings.`),
+    h(
+      "div",
+      { className: "stepper", role: "group", "aria-label": "Years before a review" },
+      h("span", {}, "Running for at least"),
+      step(-1, "\u2212", "One year less"),
+      h("output", { "aria-live": "polite" }, plural(review.years, "year")),
+      step(1, "+", "One year more")
+    ),
     field("Show", select("due", groups.map(([id, label]) => [id, `${label} (${count(id)})`]), S.due, (v) => {
       S.due = v;
       S.limit = 100;
